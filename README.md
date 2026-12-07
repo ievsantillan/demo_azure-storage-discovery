@@ -77,6 +77,8 @@ Storage Discovery reports cover Blob Storage and ADLS, not Azure Files, queues, 
 
 Storage Discovery helps identify accounts and containers to investigate. The [Blob Tiering Planner](tools/blob-tiering-planner.html) compares **Hot, Cool, and Cold** for individual blobs and totals the estimated cost difference for any selected set. Download the HTML file from GitHub and open it locally in a browser. Use **Load fictional example** to try it without customer data. No Azure credentials are needed; the tool doesn't send data over the network or change blob tiers.
 
+**Current integration is manual:** select a candidate in Storage Discovery, then prepare its per-blob inventory and usage data for the planner. This repository does not yet automate the handoff or generate the planner CSV from Azure.
+
 For a step-by-step walkthrough with screenshots, Azure portal instructions for obtaining inventory and usage, and CSV preparation guidance, see the [Blob Tiering Planner guide](docs/blob-tiering-planner.md).
 
 1. **Prepare the inventory.** Start with one Standard GPv2 account and a representative container or prefix. Export current base blobs from [Azure Blob Inventory](https://learn.microsoft.com/en-us/azure/storage/blobs/blob-inventory). Use `Name`, `BlobType`, `Content-Length`, `AccessTier`, and `AccessTierChangeTime`; resolve inferred tiers from the account default. Exclude versions, snapshots, and deleted rows. Get each cohort's expected time until removal, overwrite, or another tier change from the workload owner.

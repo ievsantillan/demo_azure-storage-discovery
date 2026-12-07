@@ -14,6 +14,8 @@ The screenshots show **Load fictional example**, but customers do not need to us
 
 **There is no ready-made planner CSV in Storage Discovery.** Discovery helps choose accounts or prefixes to investigate. The customer or their data team must combine a Blob Inventory report, per-blob usage telemetry, and workload-owner assumptions. The planner does not collect or join these sources. Prepare one UTF-8 CSV for **one Standard GPv2 account** and a single applicable rate and billing cohort.
 
+The handoff is currently manual: this repository does not automatically retrieve Discovery findings, configure inventory or logging, join the data, or populate rates. An automated bridge would require those capabilities and workload-specific billing mapping in addition to the existing workspace and planner.
+
 ### Start with Storage Discovery
 
 1. In the Azure portal, open the **Storage Discovery workspace > Reports** and select the scope and account to investigate. Use **Activity** to understand transaction trends and **Capacity details** to investigate tier and recency, size distribution, and minimum-retention exposure.
