@@ -1,0 +1,513 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Azure Blob Tiering Planner</title>
+<script>
+  (() => {
+    const param = new URLSearchParams(window.location.search).get("scoutTheme");
+    const theme =
+      param || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    document.documentElement.setAttribute("data-theme", theme);
+  })();
+</script>
+<style>
+:root {
+  color-scheme: light;
+  --cp-bg: #f7f4ef;
+  --cp-bg-elevated: #fcfbf8;
+  --cp-surface: #ffffff;
+  --cp-surface-soft: #f5f5f5;
+  --cp-border: #dedede;
+  --cp-border-strong: #919191;
+  --cp-text: #242424;
+  --cp-text-muted: #5c5c5c;
+  --cp-text-soft: #6f6f6f;
+  --cp-accent: #b11f4b;
+  --cp-accent-hover: #9a1a41;
+  --cp-accent-soft: rgba(177, 31, 75, 0.08);
+  --cp-accent-fg: #ffffff;
+  --cp-success: #16a34a;
+  --cp-danger: #dc2626;
+  --cp-warning: #f59e0b;
+  --cp-link: #0078d4;
+  --cp-shadow: 0 18px 48px rgba(0, 0, 0, 0.12);
+  --cp-overlay: rgba(255, 255, 255, 0.8);
+  --cp-panel: rgba(255, 255, 255, 0.86);
+  --cp-panel-strong: rgba(255, 255, 255, 0.96);
+  --cp-sheen: rgba(255, 255, 255, 0.55);
+  --cp-highlight: rgba(177, 31, 75, 0.12);
+}
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --cp-bg: #3d3b3a;
+  --cp-bg-elevated: #343231;
+  --cp-surface: #292929;
+  --cp-surface-soft: #2e2e2e;
+  --cp-border: #474747;
+  --cp-border-strong: #5f5f5f;
+  --cp-text: #dedede;
+  --cp-text-muted: #919191;
+  --cp-text-soft: #b0b0b0;
+  --cp-accent: #fd8ea1;
+  --cp-accent-hover: #fb7b91;
+  --cp-accent-soft: rgba(253, 142, 161, 0.14);
+  --cp-accent-fg: #1a1a1a;
+  --cp-success: #4ade80;
+  --cp-danger: #f87171;
+  --cp-warning: #fbbf24;
+  --cp-link: #4da6ff;
+  --cp-shadow: 0 18px 48px rgba(0, 0, 0, 0.32);
+  --cp-overlay: rgba(41, 41, 41, 0.88);
+  --cp-panel: rgba(41, 41, 41, 0.72);
+  --cp-panel-strong: rgba(41, 41, 41, 0.96);
+  --cp-sheen: rgba(255, 255, 255, 0.04);
+  --cp-highlight: rgba(253, 142, 161, 0.12);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--cp-bg); color: var(--cp-text); font: 1rem/1.5 "Segoe UI", Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif; }
+main { max-width: 1280px; margin: auto; padding: 32px 20px; }
+h1, h2, p { margin: 0 0 12px; }
+h1 { font-size: clamp(2rem, 5vw, 3.25rem); line-height: 1.1; }
+h2 { font-size: 1.25rem; }
+a { color: var(--cp-link); }
+code { font-family: Consolas, "Courier New", Courier, monospace; }
+.eyebrow { color: var(--cp-accent); font-weight: 700; }
+.muted, small { color: var(--cp-text-muted); }
+.card { margin: 20px 0; padding: 20px; border: 1px solid var(--cp-border); border-radius: 16px; background: var(--cp-surface); }
+.row, .fields { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 12px 0; }
+.fields label { flex: 1 1 160px; }
+label { display: block; font-weight: 600; }
+label input:not([type=checkbox]), label select { display: block; width: 100%; margin-top: 4px; }
+input, button, select { font: inherit; }
+input:not([type=checkbox]), button, select { padding: 8px; border: 1px solid var(--cp-border-strong); border-radius: .625rem; background: var(--cp-surface); color: var(--cp-text); }
+input[type=checkbox] { accent-color: var(--cp-accent); }
+button { cursor: pointer; }
+button.primary { background: var(--cp-accent); color: var(--cp-accent-fg); border-color: var(--cp-accent); font-weight: 700; }
+button.primary:hover { background: var(--cp-accent-hover); }
+button:disabled { opacity: .55; cursor: default; }
+:focus-visible { outline: 2px solid var(--cp-accent); outline-offset: 3px; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 8px; border-bottom: 1px solid var(--cp-border); text-align: left; vertical-align: top; }
+thead, .metric { background: var(--cp-surface-soft); }
+.rates input { min-width: 104px; width: 100%; }
+.results td:nth-child(2) { min-width: 180px; overflow-wrap: anywhere; max-width: 360px; }
+.number { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 16px 0 8px; }
+.metric { padding: 12px; border-radius: .625rem; }
+.metric strong { display: block; font-size: 1.2rem; overflow-wrap: anywhere; }
+.metric:last-child, .demo { background: var(--cp-accent-soft); }
+.demo { padding: 12px; border-radius: .625rem; }
+.error { border-left: 4px solid var(--cp-danger); padding-left: 12px; }
+.pager { justify-content: space-between; align-items: center; }
+summary { cursor: pointer; font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="eyebrow">Azure Storage Discovery / companion tool</p>
+    <h1>Blob Tiering Planner</h1>
+    <p>Compare Hot, Cool, and Cold for individual blobs and estimate savings for a selected set.</p>
+    <p class="muted">One Standard GPv2 account per run. Files and rates stay in this browser session. Nothing is uploaded or changed in Azure.</p>
+  </header>
+
+  <section class="card" aria-labelledby="data-heading">
+    <h2 id="data-heading">1. Load blob inventory and usage</h2>
+    <div class="row">
+      <label>Prepared CSV (UTF-8) <input id="file" type="file" accept=".csv,text/csv"></label>
+      <button id="sample" type="button">Load fictional example</button>
+      <button id="template" type="button">Download CSV header</button>
+    </div>
+    <p id="file-status" class="muted" role="status">No file loaded. Up to 20,000 blobs or 10 MiB per file.</p>
+    <p id="demo" class="demo" hidden>Fictional blobs and rates. These figures are not Azure pricing or customer savings.</p>
+    <details>
+      <summary>CSV fields and missing usage</summary>
+      <p><code>blob,blob_type,size_bytes,current_tier,tier_age_days,days_unchanged,read_ops,write_ops,read_bytes</code></p>
+      <p>Use a unique container/blob path and current base blobs only. <code>days_unchanged</code> is the expected time before removal, full overwrite, or another tier change. For Cool and Cold, provide days in the current tier. Usage fields are totals over the same observation window; use zero only if telemetry confirms zero, otherwise leave them blank.</p>
+    </details>
+  </section>
+
+  <form class="card" id="scenario">
+    <h2>2. Set pricing and forecast assumptions</h2>
+    <p class="muted">Use one rate card for this account's region, redundancy, endpoints and billing agreement. Enter zero for meters with no charge or no minimum. <a href="https://azure.microsoft.com/pricing/details/storage/blobs/">Azure Blob Storage pricing</a></p>
+    <div class="fields">
+      <label>Currency code <input id="currency" value="USD" required maxlength="3" pattern="[A-Za-z]{3}"></label>
+      <label>Observed days <input id="observed" type="number" min="1" max="3660" value="30" required></label>
+      <label>Forecast days <input id="horizon" type="number" min="1" max="3660" value="90" required></label>
+      <label>Read activity multiplier <input id="multiplier" type="number" min="0" max="1000" step="any" value="1" required></label>
+      <label>Compare with <select id="target"><option value="">Recommended tier</option><option>Hot</option><option>Cool</option><option>Cold</option></select></label>
+    </div>
+    <div class="scroll">
+      <table class="rates">
+        <thead><tr><th scope="col">Tier</th><th scope="col">Capacity / GiB / month</th><th scope="col">Reads / 10k</th><th scope="col">Writes / 10k</th><th scope="col">Retrieval / GiB</th><th scope="col">Minimum billable bytes / blob</th></tr></thead>
+        <tbody id="rates"></tbody>
+      </table>
+    </div>
+    <p class="muted"><small>One model month = 30 days. Match the minimum billable size to the rate card and object cohort; split the analysis if billing rules or rates differ. Includes tier changes and minimum residence fees, not bandwidth, telemetry, taxes, retained copies, or operations that cannot be attributed to individual blobs.</small></p>
+    <label><input id="supported" type="checkbox" required> I am modeling current block blobs in a Standard GPv2 account eligible for these online tiers.</label>
+    <p id="model-error" class="error" role="alert" hidden></p>
+    <button class="primary" type="submit">Calculate estimates</button>
+  </form>
+
+  <section class="card" aria-labelledby="results-heading">
+    <h2 id="results-heading">3. Review recommendations and selected-set savings</h2>
+    <p id="result-state" role="status" class="muted">Load a CSV and calculate estimates.</p>
+    <div class="row">
+      <label>Filter by blob path <input id="search" type="search" placeholder="container/prefix"></label>
+      <button id="select" type="button">Select matching estimates</button>
+      <button id="clear" type="button">Clear selection</button>
+      <button id="export" type="button">Export selected CSV</button>
+    </div>
+    <div class="metrics" aria-label="Selected set totals">
+      <div class="metric">Current cost<strong id="total-current">-</strong></div>
+      <div class="metric">Proposed cost<strong id="total-proposed">-</strong></div>
+      <div class="metric">Proposed move and early-exit fees<strong id="total-change">-</strong></div>
+      <div class="metric">Estimated net savings<strong id="total-savings">-</strong></div>
+    </div>
+    <p id="selection" class="muted" aria-live="polite"></p>
+    <div class="scroll">
+      <table class="results">
+        <thead><tr><th scope="col">Select</th><th scope="col">Blob path</th><th scope="col">Current</th><th scope="col">Recommended</th><th scope="col">Modeled tier</th><th scope="col" class="number">Current cost</th><th scope="col" class="number">Proposed cost</th><th scope="col" class="number">Net savings</th><th scope="col">Evidence / eligibility</th></tr></thead>
+        <tbody id="results"></tbody>
+      </table>
+    </div>
+    <div class="row pager"><button id="prev" type="button">Previous</button><span id="page"></span><button id="next" type="button">Next</button></div>
+  </section>
+</main>
+<script id="planner-model">
+"use strict";
+const tiers = ["Hot", "Cool", "Cold"];
+const minimumDays = { Hot: 0, Cool: 30, Cold: 90 };
+const gib = 2 ** 30;
+const headers = ["blob", "blob_type", "size_bytes", "current_tier", "tier_age_days",
+  "days_unchanged", "read_ops", "write_ops", "read_bytes"];
+
+function parseCsv(text) {
+  const records = [];
+  let row = [], field = "", state = "start";
+  function endField() {
+    row.push(field);
+    field = "";
+    state = "start";
+  }
+  function endRow() {
+    endField();
+    if (row.some(value => value !== "")) records.push(row);
+    row = [];
+  }
+  for (let i = text.charCodeAt(0) === 0xfeff ? 1 : 0; i < text.length; i++) {
+    const char = text[i];
+    if (state === "quoted") {
+      if (char === '"' && text[i + 1] === '"') { field += '"'; i++; }
+      else if (char === '"') state = "closed";
+      else field += char;
+    } else if (char === ",") {
+      endField();
+    } else if (char === "\r" || char === "\n") {
+      if (char === "\r" && text[i + 1] === "\n") i++;
+      endRow();
+    } else if (char === '"' && state === "start") {
+      state = "quoted";
+    } else if (char === '"' || state === "closed") {
+      throw new Error(`Unexpected character in CSV record ${records.length + 1}.`);
+    } else {
+      state = "plain";
+      field += char;
+    }
+  }
+  if (state === "quoted") throw new Error("Unclosed quoted CSV field.");
+  endRow();
+  return records;
+}
+
+function nonnegative(value, integer = true) {
+  const source = value.trim();
+  const number = Number(source);
+  return /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(source)
+    && Number.isFinite(number) && number >= 0
+    && (integer ? Number.isSafeInteger(number) : number <= Number.MAX_SAFE_INTEGER)
+    ? number : null;
+}
+
+function importBlobs(text) {
+  const [header, ...records] = parseCsv(text);
+  const names = header?.map(value => value.trim());
+  if (!names || new Set(names).size !== names.length || headers.some(name => !names.includes(name))) {
+    throw new Error(`CSV must include these unique column names: ${headers.join(", ")}.`);
+  }
+  if (!records.length || records.length > 20000) throw new Error("Provide between 1 and 20,000 blob rows.");
+  const indexes = headers.map(name => names.indexOf(name));
+  const seen = new Set();
+  return records.map((record, i) => {
+    const [blob, type, size, tier, age, duration, reads, writes, bytes] = indexes.map(j => record[j]);
+    if (record.length !== names.length || !blob?.includes("/") || !blob.split("/")[0] || blob.endsWith("/") || seen.has(blob)) {
+      throw new Error(`CSV record ${i + 2} has the wrong field count or a missing, invalid, or duplicate blob path.`);
+    }
+    seen.add(blob);
+    return { blob, type: type.trim(), tier: tier.trim(), size: nonnegative(size), age: nonnegative(age),
+      duration: nonnegative(duration), reads: nonnegative(reads), writes: nonnegative(writes), bytes: nonnegative(bytes) };
+  });
+}
+
+function estimate(blob, settings) {
+  const { rates, observed, horizon, multiplier, target } = settings;
+  if (blob.type !== "BlockBlob" || !tiers.includes(blob.tier)) return { ...blob, reason: "Unsupported blob type or current tier." };
+  if (blob.size === null || !blob.duration || (minimumDays[blob.tier] && blob.age === null)) {
+    return { ...blob, reason: "Missing/invalid size, expected days unchanged, or current tier age." };
+  }
+  if ([blob.reads, blob.writes, blob.bytes].includes(null) || (!blob.reads && blob.bytes)) {
+    return { ...blob, reason: "Missing or inconsistent usage; not treated as idle." };
+  }
+  const days = Math.min(blob.duration, horizon);
+  const exits = blob.duration <= horizon;
+  const usage = days / observed;
+  const sizeGiB = blob.size / gib;
+  const dailyCapacity = tier => Math.max(blob.size, rates[tier].minBytes) / gib * rates[tier].capacity / 30;
+  const fee = (tier, age) => Math.max(0, minimumDays[tier] - age) * dailyCapacity(tier);
+
+  function cost(tier) {
+    const rate = rates[tier], source = rates[blob.tier];
+    const changing = tier !== blob.tier;
+    const age = changing ? 0 : (blob.age ?? 0);
+    const transition = !changing ? 0 : tiers.indexOf(tier) > tiers.indexOf(blob.tier)
+      ? rate.write / 10000 : source.read / 10000 + sizeGiB * source.retrieval;
+    const penalty = (changing ? fee(blob.tier, blob.age ?? 0) : 0) + (exits ? fee(tier, age + days) : 0);
+    const total = days * dailyCapacity(tier) + usage * (blob.reads * multiplier * rate.read / 10000
+      + blob.writes * rate.write / 10000 + blob.bytes / gib * multiplier * rate.retrieval) + transition + penalty;
+    return { tier, total, transition, penalty };
+  }
+
+  const baseline = cost(blob.tier);
+  const recommended = tiers.reduce((best, tier) => {
+    const candidate = cost(tier);
+    return candidate.total < best.total - 1e-10 ? candidate : best;
+  }, baseline);
+  const proposed = target ? cost(target) : recommended;
+  return { ...blob, days, baseline, recommended, proposed, savings: baseline.total - proposed.total };
+}
+
+function csvCell(value) {
+  let text = String(value ?? "");
+  if (typeof value === "string" && /^(?:\s*[=+\-@]|\s*[\t\r\n])/u.test(text)) text = "'" + text;
+  return '"' + text.replaceAll('"', '""') + '"';
+}
+</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const meters = ["capacity", "read", "write", "retrieval", "minBytes"];
+const meterLabels = ["capacity per GiB-month", "reads per 10,000", "writes per 10,000",
+  "retrieval per GiB", "minimum billable bytes"];
+const sampleRows = [
+  ["assets/catalog/current.jpg", "BlockBlob", gib * 2, "Hot", "", 200, 30000, 50, gib * 400],
+  ["backup/monthly/2025-11", "BlockBlob", gib * 700, "Hot", "", 210, 0, 0, 0],
+  ["backup/weekly/2026-01", "BlockBlob", gib * 220, "Cool", 15, 20, 2, 0, gib * 4],
+  ["assets/campaign/seasonal", "BlockBlob", gib * 480, "Cold", 120, 330, 2000, 0, gib * 400],
+  ["backup/legacy/not-observed", "BlockBlob", gib * 400, "Hot", "", 220, "", "", ""]
+];
+let inventory = [], results = [], settings = null, page = 0, fictional = false, loadId = 0;
+let selection = new Set(), hasSelection = false;
+const pageSize = 50;
+
+for (const tier of tiers) {
+  const row = $("rates").insertRow();
+  const title = document.createElement("th");
+  title.scope = "row";
+  title.textContent = tier;
+  row.append(title);
+  meters.forEach((meter, index) => {
+    const input = document.createElement("input");
+    Object.assign(input, { id: `${tier}-${meter}`, type: "number", min: "0", step: meter === "minBytes" ? "1" : "any", required: true });
+    input.setAttribute("aria-label", `${tier} ${meterLabels[index]}`);
+    row.insertCell().append(input);
+  });
+}
+
+function download(filename, text) {
+  const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function error(message = "") {
+  $("model-error").textContent = message;
+  $("model-error").hidden = !message;
+}
+
+function resetResults(message, newInventory = false) {
+  settings = null;
+  results = [];
+  if (newInventory) {
+    selection.clear();
+    hasSelection = false;
+    $("search").value = "";
+  }
+  page = 0;
+  $("result-state").textContent = message;
+  error();
+  render();
+}
+
+$("file").addEventListener("change", async () => {
+  const token = ++loadId;
+  const file = $("file").files[0];
+  if (!file) return;
+  if (fictional) {
+    for (const tier of tiers) for (const meter of meters) $(`${tier}-${meter}`).value = "";
+    $("supported").checked = false;
+  }
+  fictional = false;
+  $("demo").hidden = true;
+  inventory = [];
+  resetResults("Load a valid CSV and calculate estimates.", true);
+  $("file-status").textContent = "Reading CSV...";
+  try {
+    if (file.size > 10 * 1024 * 1024) throw new Error("CSV exceeds 10 MiB. Split it into smaller cohorts.");
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+    if (token !== loadId) return;
+    inventory = importBlobs(text);
+    $("file-status").textContent = `Loaded ${inventory.length.toLocaleString()} blobs from ${file.name}.`;
+  } catch (problem) {
+    if (token !== loadId) return;
+    $("file-status").textContent = `Could not import: ${problem.message}`;
+  } finally {
+    if (token === loadId) $("file").value = "";
+  }
+});
+
+$("sample").addEventListener("click", () => {
+  ++loadId;
+  $("file").value = "";
+  const examples = [[.022, .005, .065, 0, 0], [.012, .012, .12, .012, 131072], [.005, .12, .22, .035, 131072]];
+  tiers.forEach((tier, i) => meters.forEach((meter, j) => { $(`${tier}-${meter}`).value = examples[i][j]; }));
+  $("currency").value = "USD";
+  $("observed").value = 30;
+  $("horizon").value = 90;
+  $("multiplier").value = 1;
+  $("target").value = "";
+  $("supported").checked = true;
+  inventory = importBlobs([headers, ...sampleRows].map(row => row.join(",")).join("\n"));
+  fictional = true;
+  $("demo").hidden = false;
+  $("file-status").textContent = "Loaded five fictional blobs, including one without usage evidence.";
+  resetResults("Example ready to calculate.", true);
+  $("scenario").requestSubmit();
+});
+
+$("template").addEventListener("click", () => download("blob-tiering-input.csv", headers.join(",") + "\r\n"));
+
+function matching() {
+  const query = $("search").value.toLowerCase();
+  return results.filter(result => result.blob.toLowerCase().includes(query));
+}
+
+function money(value) {
+  return value == null ? "-" : settings.format.format(value);
+}
+
+function totals() {
+  const selected = results.filter(result => selection.has(result.blob));
+  const sum = getter => selected.length ? money(selected.reduce((amount, row) => amount + getter(row), 0)) : "-";
+  $("total-current").textContent = sum(row => row.baseline.total);
+  $("total-proposed").textContent = sum(row => row.proposed.total);
+  $("total-change").textContent = sum(row => row.proposed.transition + row.proposed.penalty);
+  $("total-savings").textContent = sum(row => row.savings);
+  $("selection").textContent = `${selected.length.toLocaleString()} estimated blobs selected (includes selections outside the filter).`;
+  $("clear").disabled = $("export").disabled = !selected.length;
+}
+
+function render() {
+  const filtered = matching();
+  const pages = Math.ceil(filtered.length / pageSize);
+  page = Math.max(0, Math.min(page, pages - 1));
+  $("page").textContent = pages ? `Page ${page + 1} of ${pages} · ${filtered.length.toLocaleString()} matching blobs` : "No matching blobs";
+  $("prev").disabled = page === 0;
+  $("next").disabled = page + 1 >= pages;
+  $("select").disabled = !filtered.some(result => result.proposed);
+  $("results").replaceChildren();
+  for (const result of filtered.slice(page * pageSize, (page + 1) * pageSize)) {
+    const row = $("results").insertRow();
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = selection.has(result.blob);
+    box.disabled = !result.proposed;
+    box.setAttribute("aria-label", `Select ${result.blob}`);
+    box.addEventListener("change", () => {
+      if (box.checked) selection.add(result.blob);
+      else selection.delete(result.blob);
+      totals();
+    });
+    row.insertCell().append(box);
+    const evidence = result.reason || `${result.days} modeled days; ${result.reads.toLocaleString()} reads, ${result.writes.toLocaleString()} writes observed.`;
+    const values = [result.blob, result.tier, result.recommended?.tier ?? "-", result.proposed?.tier ?? "-",
+      money(result.baseline?.total), money(result.proposed?.total), money(result.savings), evidence];
+    values.forEach((value, i) => {
+      const cell = row.insertCell();
+      cell.textContent = value;
+      if (i >= 4 && i <= 6) cell.className = "number";
+    });
+  }
+  totals();
+}
+
+$("scenario").addEventListener("input", () => {
+  if (settings) resetResults("Scenario changed. Calculate again to refresh estimates.");
+});
+$("scenario").addEventListener("submit", event => {
+  event.preventDefault();
+  error();
+  if (!inventory.length) { error("Load a blob CSV before calculating."); return; }
+  const rates = {};
+  for (const tier of tiers) {
+    rates[tier] = {};
+    for (const meter of meters) {
+      const number = nonnegative($(`${tier}-${meter}`).value, meter === "minBytes");
+      if (number === null) { error(`Enter a valid ${tier} ${meterLabels[meters.indexOf(meter)]}.`); return; }
+      rates[tier][meter] = number;
+    }
+  }
+  const currency = $("currency").value.toUpperCase();
+  settings = {
+    rates, currency, observed: $("observed").valueAsNumber, horizon: $("horizon").valueAsNumber,
+    multiplier: $("multiplier").valueAsNumber, target: $("target").value,
+    format: new Intl.NumberFormat(undefined, { style: "currency", currency, currencyDisplay: "code", maximumFractionDigits: 6 })
+  };
+  results = inventory.map(blob => estimate(blob, settings));
+  const eligible = results.filter(row => row.proposed);
+  selection = new Set(eligible.filter(row => !hasSelection || selection.has(row.blob)).map(row => row.blob));
+  hasSelection = true;
+  page = 0;
+  $("result-state").textContent = `${fictional ? "Fictional example. " : ""}${eligible.length.toLocaleString()} of ${results.length.toLocaleString()} blobs modeled over up to ${settings.horizon} days. ${eligible.filter(row => row.recommended.tier !== row.tier).length.toLocaleString()} favor a change; incomplete or unsupported rows are excluded from totals.`;
+  render();
+});
+
+$("search").addEventListener("input", () => { page = 0; render(); });
+$("select").addEventListener("click", () => {
+  matching().forEach(row => { if (row.proposed) selection.add(row.blob); });
+  render();
+});
+$("clear").addEventListener("click", () => { selection.clear(); render(); });
+$("prev").addEventListener("click", () => { page--; render(); });
+$("next").addEventListener("click", () => { page++; render(); });
+$("export").addEventListener("click", () => {
+  const columns = [...headers, "recommended_tier", "modeled_tier", "observed_days", "forecast_days",
+    "modeled_days", "read_multiplier", "currency", "current_cost", "proposed_cost", "tier_change_operation",
+    "current_early_exit_fee", "proposed_early_exit_fees", "estimated_savings", "fictional_example"];
+  const rows = results.filter(row => selection.has(row.blob)).map(row => [
+    row.blob, row.type, row.size, row.tier, row.age, row.duration, row.reads, row.writes, row.bytes,
+    row.recommended.tier, row.proposed.tier, settings.observed, settings.horizon, row.days,
+    settings.multiplier, settings.currency, row.baseline.total, row.proposed.total, row.proposed.transition,
+    row.baseline.penalty, row.proposed.penalty, row.savings, fictional
+  ]);
+  download("blob-tiering-estimates.csv", [columns, ...rows].map(row => row.map(csvCell).join(",")).join("\r\n") + "\r\n");
+});
+render();
+</script>
+</body>
+</html>
