@@ -73,6 +73,26 @@ After deployment, open the workspace in the Azure portal and select **Reports**.
 
 Storage Discovery reports cover Blob Storage and ADLS, not Azure Files, queues, or tables. For the service's reports and coverage limits, see [Get started with Storage Discovery insights](https://learn.microsoft.com/en-us/azure/storage-discovery/get-storage-estate-insights) and [Analyze Blob capacity details](https://learn.microsoft.com/en-us/azure/storage-discovery/analyze-blob-capacity-details).
 
+## Plan blob tier changes and estimate savings
+
+Storage Discovery helps identify accounts and containers to investigate. The [Blob Tiering Planner](tools/blob-tiering-planner.html) compares **Hot, Cool, and Cold** for individual blobs and totals the estimated cost difference for any selected set. Download the HTML file from GitHub and open it locally in a browser. Use **Load fictional example** to try it without customer data. No Azure credentials are needed; the tool doesn't send data over the network or change blob tiers.
+
+1. **Prepare the inventory.** Start with one Standard GPv2 account and a representative container or prefix. Export current base blobs from [Azure Blob Inventory](https://learn.microsoft.com/en-us/azure/storage/blobs/blob-inventory). Use `Name`, `BlobType`, `Content-Length`, `AccessTier`, and `AccessTierChangeTime`; resolve inferred tiers from the account default. Exclude versions, snapshots, and deleted rows. Get each cohort's expected time until removal, overwrite, or another tier change from the workload owner.
+2. **Join usage.** Use the account's Blob service diagnostic logs (resource-specific [`StorageBlobLogs`](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/storagebloblogs)) or equivalent usage telemetry. For the same observation window, group billable read/write operations and data bytes retrieved by exact container/blob path. Account for range reads and the operation names used by your endpoint, including ADLS if applicable. When using `Uri`, exclude its query string, decode the path, and preserve case. Check log coverage before treating a missing join as zero. Azure Monitor does not backfill logs before collection started, and last-access timestamps don't give frequency or bytes. If collection is needed, pilot it on one account and budget for log ingestion and inventory.
+3. **Run the what-if.** Download the CSV header from the planner, populate the fields below, and load it with the customer's rates for that account, region, redundancy, and currency. Start with **Recommended tier**, then select a specific destination tier to compare moving the same set. Use the read multiplier to test a busier month. Filter or select blobs, then export the selected estimates for review.
+
+| CSV field | Expected value |
+|---|---|
+| `blob` | Unique case-sensitive `container/blob-path`, without an account URL or SAS token. |
+| `blob_type`, `size_bytes`, `current_tier` | `BlockBlob`, content length in bytes, and effective `Hot`, `Cool`, or `Cold` tier. |
+| `tier_age_days` | Whole days already in the current tier at forecast start. Required for Cool and Cold; blank is allowed for Hot. Don't substitute last modified for tier age. |
+| `days_unchanged` | Expected whole days the blob will remain before it is deleted, fully overwritten, or changes tier again. |
+| `read_ops`, `write_ops`, `read_bytes` | Metered operation counts and retrieved bytes over the observation window. Blank means unknown; use zero only when supported by evidence. |
+
+The recommendation is the lowest modeled cost over the forecast, including keeping the current tier. Net savings are **current-tier cost minus proposed cost**; a forced move can have negative savings. The model prorates capacity, extrapolates observed usage, and includes tier-change operations and applicable Cool/Cold early-exit fees. The forecast for each blob stops at the expected exit or forecast horizon, whichever comes first; if a planned exit falls within the horizon, its fee is included. Enter the applicable minimum billable size rather than relying on a universal default. See [Azure billing for access tiers](https://learn.microsoft.com/en-us/azure/storage/blobs/access-tiers-overview#pricing-and-billing) and [Azure cost examples](https://learn.microsoft.com/en-us/azure/storage/blobs/blob-storage-estimate-costs).
+
+Use the results as estimates, not a billing forecast or a migration manifest. Review availability and workload requirements before changing anything. Premium accounts, Smart tier, Archive/rehydration, retained copies, unallocated transactions, bandwidth, and monitoring costs are outside the model. Split inputs by account and applicable price/billing cohort (up to 20,000 blobs or 10 MiB per file).
+
 ## Maintainers
 
 `infra/azuredeploy.json` is generated from the Bicep source. After changing `infra/main.bicep` or `infra/workspace.bicep`, regenerate the portal template:
