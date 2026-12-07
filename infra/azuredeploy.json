@@ -1,0 +1,219 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.46.1.21595",
+      "templateHash": "7888479329008578905"
+    }
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "defaultValue": "canadacentral",
+      "metadata": {
+        "description": "Region for the resource group and Storage Discovery workspace."
+      }
+    },
+    "resourceGroupName": {
+      "type": "string",
+      "defaultValue": "rg-storage-discovery",
+      "metadata": {
+        "description": "Resource group to create or use. An existing resource group must be in the selected location."
+      }
+    },
+    "workspaceName": {
+      "type": "string",
+      "defaultValue": "storage-discovery-demo",
+      "minLength": 4,
+      "maxLength": 64,
+      "metadata": {
+        "description": "Storage Discovery workspace name."
+      }
+    },
+    "workspaceSku": {
+      "type": "string",
+      "defaultValue": "Free",
+      "allowedValues": [
+        "Free",
+        "Standard"
+      ],
+      "metadata": {
+        "description": "Storage Discovery pricing plan. Standard is billed based on analyzed storage resources and objects."
+      }
+    },
+    "workspaceRoots": {
+      "type": "array",
+      "defaultValue": [
+        "[subscription().id]"
+      ],
+      "minLength": 1,
+      "maxLength": 100,
+      "metadata": {
+        "description": "Subscription or resource group resource IDs to discover. All roots must be in the same Microsoft Entra tenant."
+      }
+    },
+    "workspaceScopes": {
+      "type": "array",
+      "defaultValue": [
+        {
+          "displayName": "All storage accounts",
+          "resourceTypes": [
+            "Microsoft.Storage/storageAccounts"
+          ]
+        }
+      ],
+      "minLength": 1,
+      "metadata": {
+        "description": "Storage Discovery scopes. The default includes all storage accounts in the roots. Scopes can filter by resource tags."
+      }
+    },
+    "capacityDetailStatus": {
+      "type": "string",
+      "defaultValue": "Disabled",
+      "allowedValues": [
+        "Enabled",
+        "Disabled"
+      ],
+      "metadata": {
+        "description": "Enable preview Capacity details only for a Standard workspace with the required data access permissions."
+      }
+    },
+    "prefixConfigurations": {
+      "type": "array",
+      "defaultValue": [],
+      "metadata": {
+        "description": "Optional account, container, and prefix configurations for Capacity details."
+      }
+    },
+    "tags": {
+      "type": "object",
+      "defaultValue": {},
+      "metadata": {
+        "description": "Optional tags applied to the Storage Discovery workspace."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Resources/resourceGroups",
+      "apiVersion": "2025-04-01",
+      "name": "[parameters('resourceGroupName')]",
+      "location": "[parameters('location')]"
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "[format('{0}-workspace', deployment().name)]",
+      "resourceGroup": "[parameters('resourceGroupName')]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "workspaceName": {
+            "value": "[parameters('workspaceName')]"
+          },
+          "workspaceSku": {
+            "value": "[parameters('workspaceSku')]"
+          },
+          "workspaceRoots": {
+            "value": "[parameters('workspaceRoots')]"
+          },
+          "workspaceScopes": {
+            "value": "[parameters('workspaceScopes')]"
+          },
+          "capacityDetailStatus": {
+            "value": "[parameters('capacityDetailStatus')]"
+          },
+          "prefixConfigurations": {
+            "value": "[parameters('prefixConfigurations')]"
+          },
+          "tags": {
+            "value": "[parameters('tags')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.46.1.21595",
+              "templateHash": "13042567453139620926"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string"
+            },
+            "workspaceName": {
+              "type": "string"
+            },
+            "workspaceSku": {
+              "type": "string"
+            },
+            "workspaceRoots": {
+              "type": "array"
+            },
+            "workspaceScopes": {
+              "type": "array"
+            },
+            "capacityDetailStatus": {
+              "type": "string"
+            },
+            "prefixConfigurations": {
+              "type": "array"
+            },
+            "tags": {
+              "type": "object"
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.StorageDiscovery/storageDiscoveryWorkspaces",
+              "apiVersion": "2026-10-01-preview",
+              "name": "[parameters('workspaceName')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "properties": {
+                "sku": "[parameters('workspaceSku')]",
+                "description": "Storage Discovery for the configured Azure storage estate.",
+                "workspaceRoots": "[parameters('workspaceRoots')]",
+                "scopes": "[parameters('workspaceScopes')]",
+                "capabilities": {
+                  "azureBlobStorage": {
+                    "capacityDetails": {
+                      "status": "[parameters('capacityDetailStatus')]"
+                    },
+                    "prefixConfigurations": "[parameters('prefixConfigurations')]"
+                  }
+                }
+              }
+            }
+          ],
+          "outputs": {
+            "workspaceId": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.StorageDiscovery/storageDiscoveryWorkspaces', parameters('workspaceName'))]"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[subscriptionResourceId('Microsoft.Resources/resourceGroups', parameters('resourceGroupName'))]"
+      ]
+    }
+  ],
+  "outputs": {
+    "workspaceId": {
+      "type": "string",
+      "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, parameters('resourceGroupName')), 'Microsoft.Resources/deployments', format('{0}-workspace', deployment().name)), '2025-04-01').outputs.workspaceId.value]"
+    }
+  }
+}
