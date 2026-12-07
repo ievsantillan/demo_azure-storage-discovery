@@ -2,6 +2,7 @@ targetScope = 'resourceGroup'
 
 param location string
 param workspaceName string
+param workspaceSku string
 param workspaceRoots array
 param workspaceScopes array
 param capacityDetailStatus string
@@ -13,7 +14,7 @@ resource workspace 'Microsoft.StorageDiscovery/storageDiscoveryWorkspaces@2026-1
   location: location
   tags: tags
   properties: {
-    sku: 'Standard'
+    sku: workspaceSku
     description: 'Storage Discovery for the configured Azure storage estate.'
     workspaceRoots: workspaceRoots
     scopes: workspaceScopes
