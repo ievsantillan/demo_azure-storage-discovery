@@ -6,17 +6,62 @@ The planner compares Hot, Cool, and Cold costs for individual blobs and estimate
 
 From the repository on GitHub, open [`tools/blob-tiering-planner.html`](../tools/blob-tiering-planner.html), select **Download raw file**, and save it as an `.html` file. Open that file in a browser. If you have cloned the repository, open `tools\blob-tiering-planner.html` from your local checkout instead.
 
-Select **Load fictional example** to populate sample blobs and sample rates and calculate the example automatically. The screenshots show this state. For a customer assessment, replace the example with a prepared CSV and the applicable customer rates as described below.
+The screenshots show **Load fictional example**, but customers do not need to use it. For a customer assessment, prepare a CSV and enter the applicable customer rates as described below.
 
 ![The load section with the fictional example loaded and a notice that its rates are not Azure pricing.](images/planner-load.png)
 
 ## 2. Prepare and load your CSV
 
-The planner does not collect inventory or usage for you. Prepare one UTF-8 CSV for **one Standard GPv2 account** and a single applicable rate and billing cohort:
+**There is no ready-made planner CSV in Storage Discovery.** Discovery helps choose accounts or prefixes to investigate. The customer or their data team must combine a Blob Inventory report, per-blob usage telemetry, and workload-owner assumptions. The planner does not collect or join these sources. Prepare one UTF-8 CSV for **one Standard GPv2 account** and a single applicable rate and billing cohort.
 
-1. Select **Download CSV header** to get the required column names. Export current base blobs from [Azure Blob Inventory](https://learn.microsoft.com/en-us/azure/storage/blobs/blob-inventory), and obtain expected remaining lifetimes from the workload owner. Exclude snapshots, versions, and deleted blobs.
-2. Join each blob to its usage totals for the **same observation window** from Blob service diagnostic logs such as [`StorageBlobLogs`](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/storagebloblogs), or equivalent telemetry. Group billable reads, writes, and bytes retrieved by exact container/blob path. Account for range reads and the operation names used by your endpoint. Verify log coverage before treating a missing join as zero.
-3. Populate the fields below, save as CSV, and select **Choose File** under **Prepared CSV (UTF-8)**. A successful import reports the number of blobs loaded. The file may contain at most 20,000 blobs and be no larger than 10 MiB.
+### Start with Storage Discovery
+
+1. In the Azure portal, open the **Storage Discovery workspace > Reports** and select the scope and account to investigate. Use **Activity** to understand transaction trends and **Capacity details** to investigate tier and recency, size distribution, and minimum-retention exposure.
+2. In **Capacity details**, use **Size by tier and recency** to find candidate data in a hotter tier. Select **View resources** to identify the relevant accounts, containers, or configured prefixes; use **Download as CSV** if you want to share those aggregate findings. Check report coverage and whether last-access tracking is enabled before interpreting recency. See [Analyze Blob capacity details](https://learn.microsoft.com/en-us/azure/storage-discovery/analyze-blob-capacity-details).
+3. Use those findings to select the account and prefix for the inventory and usage collection below. Capacity details requires Standard with advanced capacity insights enabled; initial data can take up to 48 hours and preview coverage limits apply.
+
+Capacity details aggregates metadata by account, container, or configured prefix; it does **not** list individual blobs. The Activity report supplies aggregate activity, not the per-blob usage totals needed by the planner. Consequently, a downloaded Discovery report cannot be imported directly as the planner CSV. Do not spread an aggregate count or cost evenly over blobs as if it were measured per-blob usage.
+
+### A. Obtain a blob inventory report
+
+1. In the [Azure portal](https://portal.azure.com/), open the target **Storage account**. Under **Data management**, select **Blob inventory**. If a suitable report already exists, use that rule and its destination container rather than creating another.
+2. Otherwise select **Add your first inventory rule** (or add a rule), name it, and select an **existing** destination container in that account. Choose object type **Blob**, subtype **Block blob**, CSV format, and a daily or weekly schedule. Leave snapshots, versions, and deleted blobs out. Optionally filter to the container or prefix under review.
+3. Include at least `Name`, `BlobType`, `Content-Length`, `AccessTier`, and `AccessTierChangeTime`; save the rule. See [Enable blob inventory reports](https://learn.microsoft.com/en-us/azure/storage/blobs/blob-inventory-how-to) for portal steps and available settings.
+4. After a successful run, open the selected destination container under **Data storage > Containers** in the same storage account. Find the run's `YYYY/MM/DD/HH-MM-SS/<rule-name>` folder, inspect the manifest for the report files, and download the CSV report file or files. Runs are scheduled, not immediate; large runs can take longer. Use a recent report and check the run status and coverage.
+
+Creating or changing an inventory rule requires storage-account management permissions; downloading its reports requires access to the destination container, such as **Storage Blob Data Reader**. Inventory and stored report files can incur charges. The inventory includes blob properties, **not** per-blob read/write counts or retrieved bytes.
+
+### B. Obtain per-blob usage
+
+First check whether suitable telemetry already exists for the account and period. If not, an administrator can enable Blob service resource logs:
+
+1. In the storage account, open **Monitoring > Diagnostic settings**, select **blob** as the service, and choose **Add diagnostic setting**. Name it, select **StorageRead** and **StorageWrite**, choose **Send to Log Analytics workspace**, select a workspace, choose the resource-specific destination table when offered, and save. See [collect resource logs](https://learn.microsoft.com/en-us/azure/azure-monitor/data-collection/tutorial-resource-logs) and [monitor Blob Storage](https://learn.microsoft.com/en-us/azure/storage/blobs/monitor-blob-storage).
+2. Wait for a representative observation period, for example 30 days. Logs begin after collection is configured; they do not backfill earlier requests. Select a retention period long enough for the analysis. Diagnostic configuration needs appropriate management permissions, and analysts need permission to query the workspace, such as **Log Analytics Reader**. Log ingestion, retention, and queries may incur costs.
+3. Open the destination **Log Analytics workspace > Logs**. The resource-specific table is [`StorageBlobLogs`](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/storagebloblogs). In a shared workspace, filter to the intended account and observation window. The following **inspection query**, not a planner-ready aggregate, returns request details without the URI query string. Replace the account name and UTC dates; the end is exclusive.
+
+```kusto
+let account = "<storage-account-name>";
+let start = datetime(2026-01-01T00:00:00Z);
+let end = datetime(2026-01-31T00:00:00Z);
+StorageBlobLogs
+| where TimeGenerated >= start and TimeGenerated < end
+| where AccountName =~ account
+| project TimeGenerated, AccountName, Category, OperationName, StatusCode,
+          ResponseBodySize, UriWithoutQuery = tostring(split(Uri, "?")[0])
+```
+
+Set the Logs time-range control to include the specified dates. Run the query and export the results as CSV, checking for export or query result limits; for larger datasets, use an appropriate [Azure Monitor Logs API](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/api/overview) query strategy. Restrict access to the output: blob paths and usage patterns can be sensitive. This query deliberately omits URI query strings, which may contain SAS tokens.
+
+**Logs are evidence, not a billing ledger.** Storage requests are logged on a best-effort basis, and failed requests and different operations may be billable differently. `ResponseBodySize` is response-body bytes, not automatically billable retrieval bytes, and `_IsBillable` describes log ingestion, not the storage transaction. Have the data or FinOps team validate operation names, statuses, range reads, bytes, endpoint behavior, and billing mapping for the workload; reconcile against available account-level metrics and billing. Do not silently interpret a missing log row as zero: use zero only if independent evidence supports it. Otherwise leave usage blank and the planner will exclude that blob.
+
+### C. Combine the sources and load the planner
+
+Select **Download CSV header** in the planner. In a spreadsheet, data pipeline, or other trusted processing tool, create one row per current base blob in the inventory:
+
+1. Map inventory `Name` to `blob` as `container/blob-path`, `BlobType` to `blob_type`, `Content-Length` to `size_bytes`, and `AccessTier` to `current_tier`. Resolve inferred tiers from the account default. Keep path case and decode URL-encoded log paths when matching; remove the account host and query string. Match against the exact inventory path, and investigate unmatched or ambiguous paths.
+2. Classify attributable requests using the workload-specific billing mapping, then aggregate read counts, write counts, and retrieved bytes per blob across the **same** observation window. Populate `read_ops`, `write_ops`, and `read_bytes`. Do not guess missing values or attribute account/container operations to a blob. Use that window's length for **Observed days** in the planner.
+3. Calculate whole `tier_age_days` at forecast start from `AccessTierChangeTime` for Cool or Cold. If that time is missing or unreliable, leave it blank; do not substitute last modified. Ask the workload owner for `days_unchanged`, the expected days until deletion, full overwrite, or the next tier change.
+4. Save the joined data with the exact header below as UTF-8 CSV and select **Choose File** under **Prepared CSV (UTF-8)**. A successful import reports the number of blobs loaded. Each file may contain at most 20,000 blobs and be no larger than 10 MiB.
 
 | Column | What to provide |
 |---|---|
