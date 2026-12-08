@@ -3,8 +3,14 @@ targetScope = 'subscription'
 @description('Region for the resource group and Storage Discovery workspace.')
 param location string = 'canadacentral'
 
-@description('Resource group to create or use. An existing resource group must be in the selected location.')
+@description('Existing resource group to use, or a new resource group to create when createResourceGroup is true.')
 param resourceGroupName string = 'rg-storage-discovery'
+
+@description('Create the named resource group. Leave false when using an existing group to avoid changing its tags.')
+param createResourceGroup bool = false
+
+@description('Tags for the resource group when createResourceGroup is true. This parameter is ignored for existing groups when false.')
+param resourceGroupTags object = {}
 
 @description('Storage Discovery workspace name.')
 @minLength(4)
@@ -49,14 +55,22 @@ param prefixConfigurations array = []
 @description('Optional tags applied to the Storage Discovery workspace.')
 param tags object = {}
 
-resource discoveryResourceGroup 'Microsoft.Resources/resourceGroups@2025-04-01' = {
+resource newDiscoveryResourceGroup 'Microsoft.Resources/resourceGroups@2025-04-01' = if (createResourceGroup) {
   name: resourceGroupName
   location: location
+  tags: resourceGroupTags
+}
+
+resource discoveryResourceGroup 'Microsoft.Resources/resourceGroups@2025-04-01' existing = {
+  name: resourceGroupName
 }
 
 module workspace './workspace.bicep' = {
   name: '${deployment().name}-workspace'
   scope: discoveryResourceGroup
+  dependsOn: [
+    newDiscoveryResourceGroup
+  ]
   params: {
     location: location
     workspaceName: workspaceName

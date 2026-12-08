@@ -1,0 +1,49 @@
+name: Validate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - name: Run collector and template tests
+        run: python -m unittest discover -s tests -v
+      - name: Validate generated KQL syntax
+        shell: pwsh
+        run: |
+          $query = python -c "from datetime import datetime,timezone; from tools.prepare_blob_tiering_input import storage_logs_query; d=datetime(2026,1,1,tzinfo=timezone.utc); print(storage_logs_query('sample',d,d,'container/a+%20'))"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $query | dotnet run --project .\tests\kql_syntax\KqlSyntax.csproj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify generated ARM template
+        shell: pwsh
+        run: |
+          az bicep install --version v0.46.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          az bicep build --file .\infra\main.bicep --outfile "$env:RUNNER_TEMP\azuredeploy.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          import json, os
+          from pathlib import Path
+
+          expected = json.loads(Path("infra", "azuredeploy.json").read_text(encoding="utf-8"))
+          actual = json.loads(Path(os.environ["RUNNER_TEMP"], "azuredeploy.json").read_text(encoding="utf-8"))
+          expected["metadata"].pop("_generator", None)
+          actual["metadata"].pop("_generator", None)
+          if actual != expected:
+              raise SystemExit("infra/azuredeploy.json differs from the Bicep build")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

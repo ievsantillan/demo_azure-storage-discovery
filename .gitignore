@@ -1,0 +1,3 @@
+__pycache__/
+tests/kql_syntax/bin/
+tests/kql_syntax/obj/

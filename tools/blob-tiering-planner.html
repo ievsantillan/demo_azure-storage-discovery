@@ -126,7 +126,7 @@ summary { cursor: pointer; font-weight: 600; }
     <details>
       <summary>CSV fields and missing usage</summary>
       <p><code>blob,blob_type,size_bytes,current_tier,tier_age_days,days_unchanged,read_ops,write_ops,read_bytes</code></p>
-      <p>Use a unique container/blob path and current base blobs only. <code>days_unchanged</code> is the expected time before removal, full overwrite, or another tier change. For Cool and Cold, provide days in the current tier. Usage fields are totals over the same observation window; use zero only if telemetry confirms zero, otherwise leave them blank.</p>
+      <p>Use a unique container/blob path and current base blobs only. <code>days_unchanged</code> is the expected time before removal, full overwrite, or another tier change. For Cool and Cold, provide days in the current tier. Usage fields are totals over the same observation window; use zero only if telemetry confirms zero, otherwise leave them blank. The collector adds an optional <code>usage_status</code> column so assumed values remain identified.</p>
     </details>
   </section>
 
@@ -240,6 +240,7 @@ function importBlobs(text) {
   }
   if (!records.length || records.length > 20000) throw new Error("Provide between 1 and 20,000 blob rows.");
   const indexes = headers.map(name => names.indexOf(name));
+  const usageStatusIndex = names.indexOf("usage_status");
   const seen = new Set();
   return records.map((record, i) => {
     const [blob, type, size, tier, age, duration, reads, writes, bytes] = indexes.map(j => record[j]);
@@ -248,7 +249,8 @@ function importBlobs(text) {
     }
     seen.add(blob);
     return { blob, type: type.trim(), tier: tier.trim(), size: nonnegative(size), age: nonnegative(age),
-      duration: nonnegative(duration), reads: nonnegative(reads), writes: nonnegative(writes), bytes: nonnegative(bytes) };
+      duration: nonnegative(duration), reads: nonnegative(reads), writes: nonnegative(writes), bytes: nonnegative(bytes),
+      usageStatus: usageStatusIndex >= 0 ? record[usageStatusIndex] : "" };
   });
 }
 
@@ -444,7 +446,8 @@ function render() {
       totals();
     });
     row.insertCell().append(box);
-    const evidence = result.reason || `${result.days} modeled days; ${result.reads.toLocaleString()} reads, ${result.writes.toLocaleString()} writes observed.`;
+    const provenance = result.usageStatus ? `; ${result.usageStatus}` : "; usage values provided in input CSV";
+    const evidence = result.reason || `${result.days} modeled days; ${result.reads.toLocaleString()} reads, ${result.writes.toLocaleString()} writes${provenance}.`;
     const values = [result.blob, result.tier, result.recommended?.tier ?? "-", result.proposed?.tier ?? "-",
       money(result.baseline?.total), money(result.proposed?.total), money(result.savings), evidence];
     values.forEach((value, i) => {
@@ -496,11 +499,11 @@ $("clear").addEventListener("click", () => { selection.clear(); render(); });
 $("prev").addEventListener("click", () => { page--; render(); });
 $("next").addEventListener("click", () => { page++; render(); });
 $("export").addEventListener("click", () => {
-  const columns = [...headers, "recommended_tier", "modeled_tier", "observed_days", "forecast_days",
+  const columns = [...headers, "usage_status", "recommended_tier", "modeled_tier", "observed_days", "forecast_days",
     "modeled_days", "read_multiplier", "currency", "current_cost", "proposed_cost", "tier_change_operation",
     "current_early_exit_fee", "proposed_early_exit_fees", "estimated_savings", "fictional_example"];
   const rows = results.filter(row => selection.has(row.blob)).map(row => [
-    row.blob, row.type, row.size, row.tier, row.age, row.duration, row.reads, row.writes, row.bytes,
+    row.blob, row.type, row.size, row.tier, row.age, row.duration, row.reads, row.writes, row.bytes, row.usageStatus,
     row.recommended.tier, row.proposed.tier, settings.observed, settings.horizon, row.days,
     settings.multiplier, settings.currency, row.baseline.total, row.proposed.total, row.proposed.transition,
     row.baseline.penalty, row.proposed.penalty, row.savings, fictional
