@@ -12,9 +12,9 @@ The screenshots show **Load fictional example**, but customers do not need to us
 
 ## 2. Prepare and load your CSV
 
-**There is no ready-made planner CSV in Storage Discovery.** Discovery helps choose accounts or prefixes to investigate. The customer or their data team must combine a Blob Inventory report, per-blob usage telemetry, and workload-owner assumptions. The planner does not collect or join these sources. Prepare one UTF-8 CSV for **one Standard GPv2 account** and a single applicable rate and billing cohort.
+**Storage Discovery does not contain a ready-made planner CSV.** Discovery helps choose accounts or prefixes to investigate. The local collector below can join an existing Blob Inventory report with per-blob usage telemetry, but the customer or their data team must provide the inventory/log configuration, expected blob lifetime, and applicable rates. Prepare one UTF-8 CSV for **one Standard GPv2 account** and a single applicable rate and billing cohort.
 
-The handoff is currently manual: this repository does not automatically retrieve Discovery findings, configure inventory or logging, join the data, or populate rates. An automated bridge would require those capabilities and workload-specific billing mapping in addition to the existing workspace and planner.
+The collector is an opt-in local pilot, not part of the Storage Discovery workspace. It uses the customer's Azure CLI sign-in to read existing Azure data; it does not create resources, configure inventory or logging, change tiers, or populate rates. Storage Discovery remains the scope-selection step, while the collector performs the inventory/log join.
 
 ### Start with Storage Discovery
 
@@ -28,7 +28,7 @@ Capacity details aggregates metadata by account, container, or configured prefix
 
 1. In the [Azure portal](https://portal.azure.com/), open the target **Storage account**. Under **Data management**, select **Blob inventory**. If a suitable report already exists, use that rule and its destination container rather than creating another.
 2. Otherwise select **Add your first inventory rule** (or add a rule), name it, and select an **existing** destination container in that account. Choose object type **Blob**, subtype **Block blob**, CSV format, and a daily or weekly schedule. Leave snapshots, versions, and deleted blobs out. Optionally filter to the container or prefix under review.
-3. Include at least `Name`, `BlobType`, `Content-Length`, `AccessTier`, and `AccessTierChangeTime`; save the rule. See [Enable blob inventory reports](https://learn.microsoft.com/en-us/azure/storage/blobs/blob-inventory-how-to) for portal steps and available settings.
+3. Configure the rule for **BlockBlob only**, CSV format, and no versions, snapshots, or deleted blobs. Include `Name`, `BlobType`, `Content-Length`, `AccessTier`, `AccessTierInferred`, and `AccessTierChangeTime`; save the rule. See [Enable blob inventory reports](https://learn.microsoft.com/en-us/azure/storage/blobs/blob-inventory-how-to) for portal steps and available settings.
 4. After a successful run, open the selected destination container under **Data storage > Containers** in the same storage account. Find the run's `YYYY/MM/DD/HH-MM-SS/<rule-name>` folder, inspect the manifest for the report files, and download the CSV report file or files. Runs are scheduled, not immediate; large runs can take longer. Use a recent report and check the run status and coverage.
 
 Creating or changing an inventory rule requires storage-account management permissions; downloading its reports requires access to the destination container, such as **Storage Blob Data Reader**. Inventory and stored report files can incur charges. The inventory includes blob properties, **not** per-blob read/write counts or retrieved bytes.
@@ -52,13 +52,46 @@ StorageBlobLogs
           ResponseBodySize, UriWithoutQuery = tostring(split(Uri, "?")[0])
 ```
 
-Set the Logs time-range control to include the specified dates. Run the query and export the results as CSV, checking for export or query result limits; for larger datasets, use an appropriate [Azure Monitor Logs API](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/api/overview) query strategy. Restrict access to the output: blob paths and usage patterns can be sensitive. This query deliberately omits URI query strings, which may contain SAS tokens.
+Set the Logs time-range control to include the specified dates. You can run this query to inspect coverage and request details. The local collector queries the Logs API directly, so exporting query results is not required. Restrict access to any output: blob paths and usage patterns can be sensitive. This query deliberately omits URI query strings, which may contain SAS tokens.
 
 **Logs are evidence, not a billing ledger.** Storage requests are logged on a best-effort basis, and failed requests and different operations may be billable differently. `ResponseBodySize` is response-body bytes, not automatically billable retrieval bytes, and `_IsBillable` describes log ingestion, not the storage transaction. Have the data or FinOps team validate operation names, statuses, range reads, bytes, endpoint behavior, and billing mapping for the workload; reconcile against available account-level metrics and billing. Do not silently interpret a missing log row as zero: use zero only if independent evidence supports it. Otherwise leave usage blank and the planner will exclude that blob.
 
-### C. Combine the sources and load the planner
+### C. Run the local collector (recommended pilot)
 
-Select **Download CSV header** in the planner. In a spreadsheet, data pipeline, or other trusted processing tool, create one row per current base blob in the inventory:
+The collector joins the latest successful CSV inventory run for a rule with the selected account's `StorageBlobLogs` rows. It supports Standard GPv2 accounts and BlockBlob-only reports. It requires Python 3.10 or later, the Azure CLI, and an existing `az login` session. Use public Azure; sovereign-cloud Log Analytics endpoints are not currently configurable.
+
+Before running it, confirm that:
+
+- The inventory destination container is in the **same storage account** and the named rule's latest completed run includes the scope being investigated.
+- The signed-in identity can read account metadata, has **Storage Blob Data Reader** access to the inventory container, and can query the Log Analytics workspace (for example, **Log Analytics Reader**).
+- The workspace contains resource-specific `StorageBlobLogs` for the whole UTC observation window, with both read and write categories collected. Logs are best-effort and are not backfilled.
+- The customer or workload owner can provide `days_unchanged` and the applicable rate card separately. The optional lifetime CSV must have exact `blob,days_unchanged` columns and case-sensitive `container/blob-path` names.
+
+Run the script from the repository root in PowerShell. Use the account resource ID selected in Storage Discovery, the inventory rule and destination container, and the workspace GUID. The end timestamp is exclusive. `--prefix` is required to scope both inventory rows and the log query; provide a case-sensitive path ending in `/`, such as `container/folder/` or `container/`.
+
+```powershell
+az login
+python .\tools\prepare_blob_tiering_input.py `
+  --storage-account-id "/subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/Microsoft.Storage/storageAccounts/<account-name>" `
+  --inventory-container "<inventory-destination-container>" `
+  --inventory-rule "<inventory-rule-name>" `
+  --workspace-id "<log-analytics-workspace-guid>" `
+  --start "2026-11-01T00:00:00Z" `
+  --end "2026-12-01T00:00:00Z" `
+  --prefix "container/folder/" `
+  --lifetime-csv .\blob-lifetime.csv `
+  --output .\blob-tiering-input.csv
+```
+
+The script uses `az storage ... --auth-mode login` and requests a Log Analytics token from Azure CLI for the API call. Tokens are held in memory; downloaded inventory shards are kept in a temporary directory and removed when the command exits. The two output files remain on your computer: `blob-tiering-input.csv` for the planner and `blob-tiering-input.audit.csv` for request counts, failed requests, response-size coverage, and whether usage was matched or assumed. Protect these files as sensitive customer data.
+
+By default, unmatched or incomplete usage stays blank, so the planner excludes those rows from estimates. `--assume-complete-logs` explicitly treats absent request activity as zero only after the operator has verified complete, representative read/write logging for the full window. This option does not fill in missing response-size evidence for a logged read. The collector counts successful 2xx/304 read and write log rows and sums `ResponseBodySize` where present; these are telemetry indicators, **not billable transaction or retrieval-byte calculations**. Have the workload/FinOps team validate operation names, statuses, range reads, endpoint behavior, and billing mapping before using estimates.
+
+For safe scope, the script rejects reports containing non-BlockBlob types, versions, snapshots, or deleted blobs. It requires `AccessTierInferred` to resolve account-inherited tiers. Inferred Cool/Cold tiers have unknown tier age, so their `tier_age_days` stays blank. It limits a run to 20,000 matching blobs and 10 MiB per output file; narrow the prefix if either limit is exceeded. If no lifetime CSV is provided, `days_unchanged` stays blank and those rows cannot be estimated until the lifetime is supplied.
+
+### D. Manual preparation fallback and planner schema
+
+If you do not use the collector, or need to review/correct its output, select **Download CSV header** in the planner. In a spreadsheet, data pipeline, or other trusted processing tool, create one row per current base blob in the inventory:
 
 1. Map inventory `Name` to `blob` as `container/blob-path`, `BlobType` to `blob_type`, `Content-Length` to `size_bytes`, and `AccessTier` to `current_tier`. Resolve inferred tiers from the account default. Keep path case and decode URL-encoded log paths when matching; remove the account host and query string. Match against the exact inventory path, and investigate unmatched or ambiguous paths.
 2. Classify attributable requests using the workload-specific billing mapping, then aggregate read counts, write counts, and retrieved bytes per blob across the **same** observation window. Populate `read_ops`, `write_ops`, and `read_bytes`. Do not guess missing values or attribute account/container operations to a blob. Use that window's length for **Observed days** in the planner.
