@@ -13,7 +13,6 @@ import subprocess
 import sys
 import tempfile
 import urllib.error
-import urllib.parse
 import urllib.request
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -97,6 +96,17 @@ def format_utc(value: datetime) -> str:
     return value.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def observation_days(start: datetime, end: datetime) -> int:
+    if end <= start:
+        raise CollectorError("--end must be later than --start.")
+    window = end - start
+    if not 1 <= window.days <= 3660 or window.seconds or window.microseconds:
+        raise CollectorError(
+            "The observation window must span 1 to 3,660 whole days to match the planner."
+        )
+    return window.days
+
+
 def validate_scope(resource_id: str, prefix: str | None) -> tuple[str, str]:
     match = ARM_ACCOUNT_ID.fullmatch(resource_id.rstrip("/"))
     if not match:
@@ -105,7 +115,7 @@ def validate_scope(resource_id: str, prefix: str | None) -> tuple[str, str]:
         )
     if prefix is None:
         raise CollectorError("--prefix is required to keep the inventory and log query within the selected scope.")
-    if "://" in prefix or "?" in prefix or prefix.count("/") < 1:
+    if "://" in prefix or prefix.count("/") < 1:
         raise CollectorError("--prefix must be a case-sensitive container-relative path.")
     if any(ord(character) < 32 or ord(character) == 127 for character in prefix):
         raise CollectorError("--prefix cannot contain control characters.")
@@ -391,12 +401,14 @@ def storage_logs_query(
         "| where TimeGenerated >= rangeStart and TimeGenerated < rangeEnd",
         "| where AccountName =~ targetAccount",
         '| where Category in ("StorageRead", "StorageWrite", "StorageDelete")',
-        '| where tostring(Uri) !matches regex @"(?i)[?&](snapshot|versionid)="',
+        '| where not(tostring(Uri) matches regex @"(?i)[?&](snapshot|versionid)=")',
         "| extend BlobPath = tostring(parse_url(Uri).Path)",
+        '| extend BlobPath = iif(BlobPath startswith_cs "/", substring(BlobPath, 1), BlobPath)',
+        '| extend BlobPath = url_decode(replace_string(BlobPath, "+", "%2B"))',
         '| where BlobPath contains "/"',
     ]
     if prefix:
-        lines.append(f"| where BlobPath startswith {quote(prefix)}")
+        lines.append(f"| where BlobPath startswith_cs {quote(prefix)}")
     lines.extend(
         [
             "| extend HttpStatus = toint(StatusCode)",
@@ -527,7 +539,7 @@ def aggregate_usage(rows: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
         }
     )
     for row in rows:
-        path = urllib.parse.unquote(str(row.get("BlobPath") or ""))
+        path = str(row.get("BlobPath") or "")
         if not path or path.count("/") < 1:
             raise CollectorError("Log Analytics returned a result without a container/blob path.")
         for column in totals[path]:
@@ -708,8 +720,7 @@ def main(argv: list[str] | None = None) -> int:
             raise CollectorError("--workspace-id must be a Log Analytics workspace GUID.")
         start = parse_utc(args.start, "--start")
         end = parse_utc(args.end, "--end")
-        if end <= start:
-            raise CollectorError("--end must be later than --start.")
+        observed_days = observation_days(start, end)
         lifetimes = load_lifetimes(args.lifetime_csv)
         account_name, default_tier = get_account_defaults(args.storage_account_id, subscription_id)
 
@@ -750,16 +761,22 @@ def main(argv: list[str] | None = None) -> int:
                 raise CollectorError(
                     f"{path} exceeds {MAX_CSV_BYTES // (1024 * 1024)} MiB. Select a narrower prefix."
                 )
+        failed_read_index = AUDIT_COLUMNS.index("failed_read_requests")
+        failed_write_index = AUDIT_COLUMNS.index("failed_write_requests")
+        failed = sum(
+            int(row[failed_read_index]) + int(row[failed_write_index])
+            for row in audit_rows
+        )
         write_output(args.output, output_content)
         write_output(audit_path, audit_content)
         unknown = sum(
             not all(value for value in row[6:9])
             for row in output_rows
         )
-        failed = sum(int(row[4]) + int(row[5]) for row in audit_rows)
         print(f"Inventory run: {manifest_name}")
         print(f"Planner input: {args.output} ({len(output_rows):,} blobs)")
         print(f"Audit file: {audit_path}")
+        print(f"Set the planner's Observed days to: {observed_days}")
         print(f"Blobs with incomplete or ambiguous usage fields: {unknown:,}")
         if failed:
             print(f"Failed read/write requests found in logs (see audit file): {failed:,}")

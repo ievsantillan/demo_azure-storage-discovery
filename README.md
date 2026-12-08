@@ -2,29 +2,30 @@
 
 [![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fievsantillan%2Fdemo_azure-storage-discovery%2Fmain%2Finfra%2Fazuredeploy.json)
 
-Deploy a Storage Discovery workspace from the Azure portal using the button above. The template creates a resource group and a workspace. It does not modify storage accounts or their data.
+Deploy a Storage Discovery workspace from the Azure portal using the button above. By default, the template uses an existing resource group without modifying it; it can optionally create a new group. It does not modify storage accounts or their data.
 
 ## Before you deploy
 
 Complete these checks before deploying:
 
 1. **Subscription and tenant:** Select a deployment subscription in the same Microsoft Entra tenant as the storage accounts to discover. You can include roots from multiple subscriptions, but they must be in that tenant.
-2. **Deployment permissions:** The identity deploying this subscription-scoped template needs permission to create the resource group and deploy resources at subscription scope. **Contributor** on the deployment subscription is the straightforward option. A custom role must allow resource-group creation, `Microsoft.Resources/deployments/*`, and Storage Discovery workspace creation at the relevant scopes.
+2. **Deployment permissions:** The identity deploying this subscription-scoped template needs permission to deploy at subscription scope and create the workspace in the target resource group. **Contributor** on the deployment subscription is the straightforward option. A custom role must allow `Microsoft.Resources/deployments/*` and Storage Discovery workspace creation at the relevant scopes; creating a new group also requires resource-group creation permission.
 3. **Discovery-root permissions:** The deploying identity needs at least **Reader** on every subscription or resource group in `workspaceRoots`, including `Microsoft.Storage/storageAccounts/read`. The workspace creation access check fails if any root is inaccessible. A workspace can include up to 100 roots by default.
 4. **Resource provider:** `Microsoft.StorageDiscovery` must be registered in the deployment subscription. When a subscription Owner or Contributor deploys through the Azure portal, it is registered automatically; otherwise, ask a subscription Owner or Contributor to register it first.
 5. **Region and policy:** Choose a [region supported for Storage Discovery](https://learn.microsoft.com/en-us/azure/storage-discovery/deployment-planning#select-an-azure-region-for-your-deployment). The workspace region may differ from the storage accounts' regions. Check your subscription's Azure Policy, naming rules, and service limits as well.
 
 The button uses a subscription-scoped ARM template. In the Azure portal, select the deployment subscription and deployment location, then provide the template parameters.
 
-The template creates or updates the named resource group at the selected `location`. If you reuse an existing resource group, it must be in that location. ARM redeployments apply the resource group's desired state; the default empty `resourceGroupTags` value can clear existing tags. Before reusing a group, pass its complete required tag set with `resourceGroupTags`, or deploy to a new dedicated group.
+By default, `createResourceGroup` is `false`: the named group must already exist, and the template does not redeploy it or change its tags. To create a new dedicated group, set `createResourceGroup` to `true`. **Do not set it to `true` for an existing group** unless you intend to redeploy that group and supply its complete required tag set; the default empty tags can clear existing tags.
 
 ## Template parameters
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `location` | `canadacentral` | Region for the new resource group and workspace. |
-| `resourceGroupName` | `rg-storage-discovery` | Name of the resource group to create or use. Existing groups must be in `location`. |
-| `resourceGroupTags` | `{}` | Complete desired resource-group tags. When reusing a group, supply every tag that must remain; the default can clear existing tags. |
+| `location` | `canadacentral` | Region for the workspace and, if created, the new resource group. |
+| `resourceGroupName` | `rg-storage-discovery` | Name of an existing group, or of a new group when `createResourceGroup` is `true`. |
+| `createResourceGroup` | `false` | Set to `true` only to create a new dedicated group. The default leaves an existing group and its tags untouched. |
+| `resourceGroupTags` | `{}` | Tags for a group deployed when `createResourceGroup` is `true`; ignored when it is `false`. |
 | `workspaceName` | `storage-discovery-demo` | Workspace name. Must start with a letter and contain 4-64 letters, numbers, or hyphens. |
 | `workspaceSku` | `Free` | `Free` or `Standard`. Standard is paid based on the storage resources and objects analyzed. |
 | `workspaceRoots` | Deployment subscription | Subscription and/or resource-group resource IDs to analyze. Roots can cover multiple subscriptions in the same tenant. |
@@ -64,7 +65,7 @@ az deployment sub what-if --subscription $subscriptionId --name storage-discover
 az deployment sub create --subscription $subscriptionId --name storage-discovery --location canadacentral --template-file .\infra\main.bicep
 ```
 
-For example, append `--parameters workspaceSku=Standard capacityDetailStatus=Disabled workspaceName=my-discovery` to either command. Use the same parameters for preview and deployment. Don't enable Capacity details with `workspaceSku=Free`.
+For example, append `--parameters resourceGroupName=<existing-group> workspaceSku=Standard capacityDetailStatus=Disabled workspaceName=my-discovery` to either command. To create a new group instead, use a unique group name and add `createResourceGroup=true`. Use the same parameters for preview and deployment. Don't enable Capacity details with `workspaceSku=Free`.
 
 This button is intended for initial workspace creation. Before redeploying an existing workspace, explicitly preserve its current roots, scopes, prefixes, tags, SKU, and Capacity details setting in the parameters; ARM deployments apply the template's desired state.
 
@@ -92,7 +93,7 @@ For a step-by-step walkthrough with screenshots, Azure portal instructions for o
 | `blob_type`, `size_bytes`, `current_tier` | `BlockBlob`, content length in bytes, and effective `Hot`, `Cool`, or `Cold` tier. |
 | `tier_age_days` | Whole days already in the current tier at forecast start. Required for Cool and Cold; blank is allowed for Hot. Don't substitute last modified for tier age. |
 | `days_unchanged` | Expected whole days the blob will remain before it is deleted, fully overwritten, or changes tier again. |
-| `read_ops`, `write_ops`, `read_bytes` | Metered operation counts and retrieved bytes over the observation window. Blank means unknown; use zero only when supported by evidence. |
+| `read_ops`, `write_ops`, `read_bytes` | Usage counts and bytes over the observation window. Collector values are log evidence, not automatically billable units; blank means unknown. |
 
 The recommendation is the lowest modeled cost over the forecast, including keeping the current tier. Net savings are **current-tier cost minus proposed cost**; a forced move can have negative savings. The model prorates capacity, extrapolates observed usage, and includes tier-change operations and applicable Cool/Cold early-exit fees. The forecast for each blob stops at the expected exit or forecast horizon, whichever comes first; if a planned exit falls within the horizon, its fee is included. Enter the applicable minimum billable size rather than relying on a universal default. See [Azure billing for access tiers](https://learn.microsoft.com/en-us/azure/storage/blobs/access-tiers-overview#pricing-and-billing) and [Azure cost examples](https://learn.microsoft.com/en-us/azure/storage/blobs/blob-storage-estimate-costs).
 

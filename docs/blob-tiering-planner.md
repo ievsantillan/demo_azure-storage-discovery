@@ -28,8 +28,8 @@ Capacity details aggregates metadata by account, container, or configured prefix
 
 1. In the [Azure portal](https://portal.azure.com/), open the target **Storage account**. Under **Data management**, select **Blob inventory**. If a suitable report already exists, use that rule and its destination container rather than creating another.
 2. Otherwise select **Add your first inventory rule** (or add a rule), name it, and select an **existing** destination container in that account. Choose object type **Blob**, subtype **Block blob**, CSV format, and a daily or weekly schedule. Leave snapshots, versions, and deleted blobs out. Optionally filter to the container or prefix under review.
-3. Configure the rule for **BlockBlob only**, CSV format, and no versions, snapshots, or deleted blobs. Include `Name`, `BlobType`, `Content-Length`, `AccessTier`, `AccessTierInferred`, and `AccessTierChangeTime`; save the rule. See [Enable blob inventory reports](https://learn.microsoft.com/en-us/azure/storage/blobs/blob-inventory-how-to) for portal steps and available settings.
-4. After a successful run, open the selected destination container under **Data storage > Containers** in the same storage account. Find the run's `YYYY/MM/DD/HH-MM-SS/<rule-name>` folder, inspect the manifest for the report files, and download the CSV report file or files. Runs are scheduled, not immediate; large runs can take longer. Use a recent report and check the run status and coverage.
+3. Configure the rule for **BlockBlob only**, CSV format, and no versions, snapshots, or deleted blobs. Include `Name`, `BlobType`, `Content-Length`, `AccessTier`, `AccessTierInferred`, and `AccessTierChangeTime`; save the rule. The [inventory policy schema](https://learn.microsoft.com/en-us/dotnet/api/azure.resourcemanager.storage.models.blobinventorypolicydefinition.schemafields?view=azure-dotnet) lists `AccessTierInferred` even though the general inventory field table omits it. If the portal does not offer it, ask an administrator to configure the rule's `schemaFields` using the [inventory policy instructions](https://learn.microsoft.com/en-us/azure/storage/blobs/blob-inventory-how-to); preserve all existing rules because policy updates replace the full policy.
+4. After a successful run, open the selected destination container under **Data storage > Containers** in the same storage account. Find the run's `YYYY/MM/DD/HH-MM-SS/<rule-name>` folder and inspect the manifest for the report files. The collector downloads the files itself; download them manually only for the fallback workflow. Runs are scheduled, not immediate; large runs can take longer. Use a recent report and check the run status and coverage.
 
 Creating or changing an inventory rule requires storage-account management permissions; downloading its reports requires access to the destination container, such as **Storage Blob Data Reader**. Inventory and stored report files can incur charges. The inventory includes blob properties, **not** per-blob read/write counts or retrieved bytes.
 
@@ -67,7 +67,7 @@ Before running it, confirm that:
 - The workspace contains resource-specific `StorageBlobLogs` for the whole UTC observation window, with both read and write categories collected. Logs are best-effort and are not backfilled.
 - The customer or workload owner can provide `days_unchanged` and the applicable rate card separately. The optional lifetime CSV must have exact `blob,days_unchanged` columns and case-sensitive `container/blob-path` names.
 
-Find the storage-account resource ID on the account's **Overview** page using **JSON View** (or **Properties**). Find the workspace GUID on the Log Analytics workspace **Overview** as **Workspace ID**. Run the script from the repository root in PowerShell. Use the account resource ID selected in Storage Discovery, the inventory rule and destination container, and that workspace GUID. The end timestamp is exclusive. `--prefix` is required to scope both inventory rows and the log query; use a case-sensitive container-relative prefix such as `container/folder`, `container/folder/`, or `container/`.
+Find the storage-account resource ID on the account's **Overview** page using **JSON View** (or **Properties**). Find the workspace GUID on the Log Analytics workspace **Overview** as **Workspace ID**. Run the script from the repository root in PowerShell. Use the account resource ID selected in Storage Discovery, the inventory rule and destination container, and that workspace GUID. The end timestamp is exclusive; the collector requires a whole-day observation window from 1 to 3,660 days and prints the value to enter as the planner's **Observed days**. `--prefix` is required to scope both inventory rows and the log query; use the literal, case-sensitive container-relative name, not a URL-encoded path. For example, a folder named `my folder` containing a literal `+` can use `container/my folder/a+`. In PowerShell, quote the prefix with single quotes and double any embedded apostrophe.
 
 The optional lifetime CSV must preserve each blob name exactly (including any leading or trailing spaces in a valid name). For example:
 
@@ -86,7 +86,7 @@ python .\tools\prepare_blob_tiering_input.py `
   --workspace-id "<log-analytics-workspace-guid>" `
   --start "2026-11-01T00:00:00Z" `
   --end "2026-12-01T00:00:00Z" `
-  --prefix "container/folder" `
+  --prefix 'container/folder' `
   --lifetime-csv .\blob-lifetime.csv `
   --output .\blob-tiering-input.csv
 ```
@@ -131,7 +131,7 @@ In real data, use zero only when telemetry supports it. Missing or inconsistent 
 
 ![Pricing and forecast inputs populated with fictional rates and a 90-day forecast.](images/planner-assumptions.png)
 
-1. Enter a three-letter **Currency code**, **Observed days** equal to the exact duration between the collector's `--start` and exclusive `--end` timestamps, and the **Forecast days** to model. Do not leave the default value unless it matches that observation window. The forecast for each blob stops at the earlier of the forecast horizon or `days_unchanged`.
+1. Enter a three-letter **Currency code**, **Observed days** equal to the exact whole-day duration between the collector's `--start` and exclusive `--end` timestamps, and the **Forecast days** to model. Do not leave the default value unless it matches that observation window. The forecast for each blob stops at the earlier of the forecast horizon or `days_unchanged`.
 2. Set **Read activity multiplier** to `1` for the observed rate, or another value to explore a different read volume. It scales both read operations and bytes retrieved.
 3. Leave **Compare with** at **Recommended tier** to compare each blob with its lowest modeled-cost tier, including staying where it is. To compare a particular destination instead, select **Hot**, **Cool**, or **Cold**.
 4. Enter the customer's applicable rates for each tier: capacity per GiB-month, reads and writes per 10,000 operations, retrieval per GiB, and minimum billable bytes per blob. Use rates for the account's region, redundancy, endpoints, currency, and billing agreement. Enter zero only for meters with no charge or no minimum. The sample rates are fictional; loading a real CSV after the example clears them.
