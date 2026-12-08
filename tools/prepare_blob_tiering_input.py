@@ -8,6 +8,7 @@ import csv
 import io
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,10 +31,14 @@ PLANNER_COLUMNS = [
     "read_ops",
     "write_ops",
     "read_bytes",
+    "usage_status",
 ]
 AUDIT_COLUMNS = [
     "blob",
     "usage_status",
+    "read_ops_provenance",
+    "write_ops_provenance",
+    "read_bytes_provenance",
     "successful_read_requests",
     "successful_write_requests",
     "failed_read_requests",
@@ -57,9 +62,12 @@ class CollectorError(Exception):
 
 
 def run_az(args: list[str]) -> str:
+    executable = shutil.which("az") or shutil.which("az.cmd")
+    if executable is None:
+        raise CollectorError("Azure CLI 'az' was not found. Install it and run 'az login'.")
     try:
         result = subprocess.run(
-            ["az", *args],
+            [executable, *args],
             check=True,
             capture_output=True,
             text=True,
@@ -97,11 +105,13 @@ def validate_scope(resource_id: str, prefix: str | None) -> tuple[str, str]:
         )
     if prefix is None:
         raise CollectorError("--prefix is required to keep the inventory and log query within the selected scope.")
-    if "://" in prefix or "?" in prefix or not prefix.endswith("/") or prefix.count("/") < 1:
-        raise CollectorError("--prefix must be a case-sensitive container-relative path ending in '/'.")
+    if "://" in prefix or "?" in prefix or prefix.count("/") < 1:
+        raise CollectorError("--prefix must be a case-sensitive container-relative path.")
     if any(ord(character) < 32 or ord(character) == 127 for character in prefix):
         raise CollectorError("--prefix cannot contain control characters.")
-    if prefix.startswith("/") or any(part in {"", ".", ".."} for part in prefix[:-1].split("/")):
+    parts = prefix.split("/")
+    checked_parts = parts[:-1] if prefix.endswith("/") else parts
+    if prefix.startswith("/") or any(part in {"", ".", ".."} for part in checked_parts):
         raise CollectorError("--prefix must be a container-relative path without empty or relative segments.")
     return match.group(1), match.group(3)
 
@@ -130,8 +140,8 @@ def get_account_defaults(resource_id: str, subscription_id: str) -> tuple[str, s
     if account.get("kind") != "StorageV2" or not sku.startswith("Standard_"):
         raise CollectorError("The selected account must be Standard general-purpose v2 (StorageV2).")
     default_tier = normalize_tier(account.get("accessTier", ""))
-    if default_tier not in {"Hot", "Cool"}:
-        raise CollectorError("Could not determine the account's default Hot or Cool access tier.")
+    if default_tier not in {"Hot", "Cool", "Cold"}:
+        raise CollectorError("Could not determine the account's default Hot, Cool, or Cold access tier.")
     return str(account.get("name", "")), default_tier
 
 
@@ -215,6 +225,7 @@ def load_latest_inventory(
     container: str,
     rule_name: str,
     temp_dir: Path,
+    prefix: str | None = None,
 ) -> tuple[list[dict[str, str]], str]:
     manifest_names = list_inventory_manifests(account_name, subscription_id, container, rule_name)
     if not manifest_names:
@@ -277,6 +288,7 @@ def load_latest_inventory(
         )
 
     rows: list[dict[str, str]] = []
+    seen: set[str] = set()
     files = manifest.get("files", [])
     if not isinstance(files, list):
         raise CollectorError(f"Manifest {manifest_name!r} has an invalid files list.")
@@ -302,13 +314,23 @@ def load_latest_inventory(
                 raise CollectorError(
                     f"Inventory file {file_name!r} must include {', '.join(sorted(required))}."
                 )
-            file_rows = [dict(row) for row in reader]
-            if any(
-                str(row.get("BlobType") or "").strip().casefold() != "blockblob"
-                for row in file_rows
-            ):
-                raise CollectorError(f"Inventory file {file_name!r} contains non-BlockBlob entries.")
-            rows.extend(file_rows)
+            for row in reader:
+                if str(row.get("BlobType") or "").strip().casefold() != "blockblob":
+                    raise CollectorError(
+                        f"Inventory file {file_name!r} contains non-BlockBlob entries."
+                    )
+                path = blob_path_from_inventory(row.get("Name"))
+                if prefix and not path.startswith(prefix):
+                    continue
+                if path in seen:
+                    raise CollectorError(f"Duplicate current blob in inventory: {path!r}.")
+                seen.add(path)
+                if len(seen) > MAX_BLOBS:
+                    raise CollectorError(
+                        f"More than {MAX_BLOBS:,} blobs matched. Select a narrower prefix."
+                    )
+                rows.append(dict(row))
+        file_path.unlink()
     return rows, manifest_name
 
 
@@ -321,7 +343,7 @@ def load_lifetimes(path: Path | None) -> dict[str, str]:
         if not reader.fieldnames or not {"blob", "days_unchanged"}.issubset(reader.fieldnames):
             raise CollectorError("Lifetime CSV must include the columns blob and days_unchanged.")
         for row in reader:
-            blob = (row.get("blob") or "").strip()
+            blob = row.get("blob") or ""
             days = (row.get("days_unchanged") or "").strip()
             if not blob or not days or not days.isdecimal() or int(days) <= 0:
                 raise CollectorError("Lifetime CSV rows need a unique blob path and positive whole days.")
@@ -332,7 +354,9 @@ def load_lifetimes(path: Path | None) -> dict[str, str]:
 
 
 def blob_path_from_inventory(value: Any) -> str:
-    path = str(value or "").strip()
+    if not isinstance(value, str) or not value:
+        raise CollectorError(f"Inventory Name is not a container/blob path: {value!r}.")
+    path = value
     if path.startswith("/") or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", path) or path.count("/") < 1:
         raise CollectorError(f"Inventory Name is not a container/blob path: {value!r}.")
     return path
@@ -367,8 +391,8 @@ def storage_logs_query(
         "| where TimeGenerated >= rangeStart and TimeGenerated < rangeEnd",
         "| where AccountName =~ targetAccount",
         '| where Category in ("StorageRead", "StorageWrite", "StorageDelete")',
+        '| where tostring(Uri) !matches regex @"(?i)[?&](snapshot|versionid)="',
         "| extend BlobPath = tostring(parse_url(Uri).Path)",
-        "| extend BlobPath = substring(BlobPath, 1)",
         '| where BlobPath contains "/"',
     ]
     if prefix:
@@ -543,7 +567,9 @@ def planner_rows(
 
         measured = usage.get(path)
         if measured is None:
-            usage_status = "assumed-zero" if assume_complete_logs else "no-log-match"
+            read_status = write_status = read_bytes_status = (
+                "assumed-zero" if assume_complete_logs else "unknown-no-log-match"
+            )
             reads = writes = read_bytes = "0" if assume_complete_logs else ""
             measured = {
                 "read_ops": 0,
@@ -555,19 +581,37 @@ def planner_rows(
                 "read_bytes": 0,
             }
         else:
+            read_status = (
+                "observed"
+                if measured["read_ops"]
+                else "assumed-zero"
+                if assume_complete_logs
+                else "unknown-no-observed-reads"
+            )
+            write_status = (
+                "observed"
+                if measured["write_ops"]
+                else "assumed-zero"
+                if assume_complete_logs
+                else "unknown-no-observed-writes"
+            )
             reads = str(measured["read_ops"]) if measured["read_ops"] or assume_complete_logs else ""
             writes = str(measured["write_ops"]) if measured["write_ops"] or assume_complete_logs else ""
             if measured["read_ops"] == 0:
                 read_bytes = "0" if assume_complete_logs else ""
+                read_bytes_status = (
+                    "assumed-zero" if assume_complete_logs else "unknown-no-observed-reads"
+                )
             elif measured["read_bytes_observed"] == measured["read_ops"]:
                 read_bytes = str(measured["read_bytes"])
+                read_bytes_status = "observed"
             else:
                 read_bytes = ""
-            usage_status = (
-                "observed-usage-fields-present"
-                if reads and writes and read_bytes
-                else "partial-or-ambiguous"
-            )
+                read_bytes_status = "unknown-incomplete-response-size"
+        usage_status = (
+            f"read_ops={read_status}; write_ops={write_status}; "
+            f"read_bytes={read_bytes_status}"
+        )
 
         is_inferred = str(item.get("AccessTierInferred") or "").strip().casefold() in {
             "true",
@@ -591,12 +635,16 @@ def planner_rows(
                 reads,
                 writes,
                 read_bytes,
+                usage_status,
             ]
         )
         audit.append(
             [
                 path,
                 usage_status,
+                read_status,
+                write_status,
+                read_bytes_status,
                 str(measured["read_ops"]),
                 str(measured["write_ops"]),
                 str(measured["failed_read_ops"]),
@@ -640,7 +688,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--prefix",
         required=True,
-        help="Case-sensitive container/blob prefix ending in '/', e.g. container/folder/.",
+        help="Case-sensitive container-relative prefix, e.g. container/folder or container/folder/.",
     )
     parser.add_argument("--lifetime-csv", type=Path, help="Optional workload-owner CSV with blob,days_unchanged columns.")
     parser.add_argument("--output", type=Path, default=Path("blob-tiering-input.csv"))
@@ -655,8 +703,6 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        if args.prefix.count("/") < 1 or not args.prefix.endswith("/") or args.prefix.startswith("/"):
-            raise CollectorError("--prefix must be a container-relative path ending in '/'.")
         subscription_id, account_name = validate_scope(args.storage_account_id, args.prefix)
         if not WORKSPACE_ID.fullmatch(args.workspace_id):
             raise CollectorError("--workspace-id must be a Log Analytics workspace GUID.")
@@ -675,18 +721,10 @@ def main(argv: list[str] | None = None) -> int:
                 args.inventory_container,
                 args.inventory_rule,
                 temp_dir,
+                args.prefix,
             )
-            scoped_inventory = [
-                row
-                for row in inventory
-                if blob_path_from_inventory(row.get("Name")).startswith(args.prefix)
-            ]
-            if not scoped_inventory:
+            if not inventory:
                 raise CollectorError("No current blobs matched the selected inventory rule and prefix.")
-            if len(scoped_inventory) > MAX_BLOBS:
-                raise CollectorError(
-                    f"More than {MAX_BLOBS:,} blobs matched. Select a narrower prefix."
-                )
             query = storage_logs_query(account_name, start, end, args.prefix)
             token = get_log_token(subscription_id)
             log_rows = query_log_analytics(args.workspace_id, token, query, start, end)
@@ -694,7 +732,7 @@ def main(argv: list[str] | None = None) -> int:
         usage = aggregate_usage(log_rows)
         now = datetime.now(timezone.utc)
         output_rows, audit_rows = planner_rows(
-            scoped_inventory,
+            inventory,
             usage,
             default_tier,
             lifetimes,

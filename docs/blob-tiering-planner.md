@@ -4,7 +4,7 @@ The planner compares Hot, Cool, and Cold costs for individual blobs and estimate
 
 ## 1. Open the planner
 
-From the repository on GitHub, open [`tools/blob-tiering-planner.html`](../tools/blob-tiering-planner.html), select **Download raw file**, and save it as an `.html` file. Open that file in a browser. If you have cloned the repository, open `tools\blob-tiering-planner.html` from your local checkout instead.
+From the [repository on GitHub](https://github.com/ievsantillan/demo_azure-storage-discovery), open [`tools/blob-tiering-planner.html`](../tools/blob-tiering-planner.html), select **Download raw file**, and save it as an `.html` file. Open that file in a browser. If you have cloned the repository, open `tools\blob-tiering-planner.html` from your local checkout instead. The collector is a separate Python script: choose **Code > Download ZIP** in the repository so the `tools` folder is available locally.
 
 The screenshots show **Load fictional example**, but customers do not need to use it. For a customer assessment, prepare a CSV and enter the applicable customer rates as described below.
 
@@ -58,7 +58,7 @@ Set the Logs time-range control to include the specified dates. You can run this
 
 ### C. Run the local collector (recommended pilot)
 
-The collector joins the latest successful CSV inventory run for a rule with the selected account's `StorageBlobLogs` rows. It supports Standard GPv2 accounts and BlockBlob-only reports. It requires Python 3.10 or later, the Azure CLI, and an existing `az login` session. Use public Azure; sovereign-cloud Log Analytics endpoints are not currently configurable.
+The collector joins the latest successful CSV inventory run for a rule with the selected account's `StorageBlobLogs` rows. It supports Standard GPv2 accounts with Hot, Cool, or Cold defaults and BlockBlob-only reports. It requires Python 3.10 or later, the Azure CLI, and an existing `az login` session. Use public Azure; sovereign-cloud Log Analytics endpoints are not currently configurable.
 
 Before running it, confirm that:
 
@@ -67,7 +67,15 @@ Before running it, confirm that:
 - The workspace contains resource-specific `StorageBlobLogs` for the whole UTC observation window, with both read and write categories collected. Logs are best-effort and are not backfilled.
 - The customer or workload owner can provide `days_unchanged` and the applicable rate card separately. The optional lifetime CSV must have exact `blob,days_unchanged` columns and case-sensitive `container/blob-path` names.
 
-Run the script from the repository root in PowerShell. Use the account resource ID selected in Storage Discovery, the inventory rule and destination container, and the workspace GUID. The end timestamp is exclusive. `--prefix` is required to scope both inventory rows and the log query; provide a case-sensitive path ending in `/`, such as `container/folder/` or `container/`.
+Find the storage-account resource ID on the account's **Overview** page using **JSON View** (or **Properties**). Find the workspace GUID on the Log Analytics workspace **Overview** as **Workspace ID**. Run the script from the repository root in PowerShell. Use the account resource ID selected in Storage Discovery, the inventory rule and destination container, and that workspace GUID. The end timestamp is exclusive. `--prefix` is required to scope both inventory rows and the log query; use a case-sensitive container-relative prefix such as `container/folder`, `container/folder/`, or `container/`.
+
+The optional lifetime CSV must preserve each blob name exactly (including any leading or trailing spaces in a valid name). For example:
+
+```csv
+blob,days_unchanged
+container/folder/report-2026.csv,180
+container/folder/archive.bin,365
+```
 
 ```powershell
 az login
@@ -78,16 +86,16 @@ python .\tools\prepare_blob_tiering_input.py `
   --workspace-id "<log-analytics-workspace-guid>" `
   --start "2026-11-01T00:00:00Z" `
   --end "2026-12-01T00:00:00Z" `
-  --prefix "container/folder/" `
+  --prefix "container/folder" `
   --lifetime-csv .\blob-lifetime.csv `
   --output .\blob-tiering-input.csv
 ```
 
-The script uses `az storage ... --auth-mode login` and requests a Log Analytics token from Azure CLI for the API call. Tokens are held in memory; downloaded inventory shards are kept in a temporary directory and removed when the command exits. The two output files remain on your computer: `blob-tiering-input.csv` for the planner and `blob-tiering-input.audit.csv` for request counts, failed requests, response-size coverage, and whether usage was matched or assumed. Protect these files as sensitive customer data.
+The script uses `az storage ... --auth-mode login` and requests a Log Analytics token from Azure CLI for the API call. Tokens are held in memory; downloaded inventory shards are kept in a temporary directory and removed when the command exits. It filters each shard as it is read and retains only matching rows in memory, but it still downloads every shard listed in the selected inventory run; a narrow prefix reduces processing and output size, not inventory download volume. The two output files remain on your computer: `blob-tiering-input.csv` for the planner and `blob-tiering-input.audit.csv` for request counts, field-by-field observed/assumed/unknown provenance, failed requests, and response-size coverage. Existing files with those names are overwritten. Protect the outputs as sensitive customer data.
 
-By default, unmatched or incomplete usage stays blank, so the planner excludes those rows from estimates. `--assume-complete-logs` explicitly treats absent request activity as zero only after the operator has verified complete, representative read/write logging for the full window. This option does not fill in missing response-size evidence for a logged read. The collector counts successful 2xx/304 read and write log rows and sums `ResponseBodySize` where present; these are telemetry indicators, **not billable transaction or retrieval-byte calculations**. Have the workload/FinOps team validate operation names, statuses, range reads, endpoint behavior, and billing mapping before using estimates.
+By default, unmatched or incomplete usage stays blank, so the planner excludes those rows from estimates. `--assume-complete-logs` explicitly treats absent request activity as zero only after the operator has verified complete, representative read/write logging for the full window. Assumptions are labeled separately from observed values in both CSV outputs and the planner evidence column. This option does not fill in missing response-size evidence for a logged read. The collector counts successful 2xx/304 read and write log rows and sums `ResponseBodySize` where present; these are telemetry indicators, **not billable transaction or retrieval-byte calculations**. Have the workload/FinOps team validate operation names, statuses, range reads, endpoint behavior, and billing mapping before using estimates.
 
-For safe scope, the script rejects reports containing non-BlockBlob types, versions, snapshots, or deleted blobs. It requires `AccessTierInferred` to resolve account-inherited tiers. Inferred Cool/Cold tiers have unknown tier age, so their `tier_age_days` stays blank. It limits a run to 20,000 matching blobs and 10 MiB per output file; narrow the prefix if either limit is exceeded. If no lifetime CSV is provided, `days_unchanged` stays blank and those rows cannot be estimated until the lifetime is supplied.
+For safe scope, the script rejects reports containing non-BlockBlob types, versions, snapshots, or deleted blobs, and excludes snapshot/version requests from the base-blob log join. It requires `AccessTierInferred` to resolve account-inherited tiers. Inferred Cool/Cold tiers have unknown tier age, so their `tier_age_days` stays blank. It limits a run to 20,000 matching blobs and 10 MiB per output file; narrow the prefix if either limit is exceeded. If no lifetime CSV is provided, `days_unchanged` stays blank and those rows cannot be estimated until the lifetime is supplied.
 
 ### D. Manual preparation fallback and planner schema
 
@@ -96,7 +104,7 @@ If you do not use the collector, or need to review/correct its output, select **
 1. Map inventory `Name` to `blob` as `container/blob-path`, `BlobType` to `blob_type`, `Content-Length` to `size_bytes`, and `AccessTier` to `current_tier`. Resolve inferred tiers from the account default. Keep path case and decode URL-encoded log paths when matching; remove the account host and query string. Match against the exact inventory path, and investigate unmatched or ambiguous paths.
 2. Classify attributable requests using the workload-specific billing mapping, then aggregate read counts, write counts, and retrieved bytes per blob across the **same** observation window. Populate `read_ops`, `write_ops`, and `read_bytes`. Do not guess missing values or attribute account/container operations to a blob. Use that window's length for **Observed days** in the planner.
 3. Calculate whole `tier_age_days` at forecast start from `AccessTierChangeTime` for Cool or Cold. If that time is missing or unreliable, leave it blank; do not substitute last modified. Ask the workload owner for `days_unchanged`, the expected days until deletion, full overwrite, or the next tier change.
-4. Save the joined data with the exact header below as UTF-8 CSV and select **Choose File** under **Prepared CSV (UTF-8)**. A successful import reports the number of blobs loaded. Each file may contain at most 20,000 blobs and be no larger than 10 MiB.
+4. Save the joined data with the required header below as UTF-8 CSV and select **Choose File** under **Prepared CSV (UTF-8)**. A successful import reports the number of blobs loaded. Each file may contain at most 20,000 blobs and be no larger than 10 MiB. An optional `usage_status` column is supported; the collector adds it to identify observed, assumed-zero, and unknown fields. It is not required for manually prepared CSVs.
 
 | Column | What to provide |
 |---|---|
@@ -106,7 +114,8 @@ If you do not use the collector, or need to review/correct its output, select **
 | `current_tier` | Effective `Hot`, `Cool`, or `Cold` tier; resolve inferred tiers from the account default. |
 | `tier_age_days` | Whole days already spent in the current tier at forecast start. Required for Cool and Cold; Hot may be blank. Do not substitute last modified. |
 | `days_unchanged` | Expected whole days until deletion, full overwrite, or the next tier change. |
-| `read_ops`, `write_ops`, `read_bytes` | Billable read and write counts and retrieved bytes for the observation window. Blank means unknown, not zero. |
+| `read_ops`, `write_ops`, `read_bytes` | Read/write request counts and response bytes for the observation window. Blank means unknown, not zero; these are not automatically billable units. |
+| `usage_status` (optional) | Per-field provenance appended by the collector. Keep it when editing collector output so assumed zeros remain distinguishable from observed values. |
 
 For format only, these fictional rows represent a 1 GiB Hot blob with confirmed zero activity and a 2 GiB Cool blob:
 
@@ -122,7 +131,7 @@ In real data, use zero only when telemetry supports it. Missing or inconsistent 
 
 ![Pricing and forecast inputs populated with fictional rates and a 90-day forecast.](images/planner-assumptions.png)
 
-1. Enter a three-letter **Currency code**, the **Observed days** covered by the usage totals, and the **Forecast days** to model. The forecast for each blob stops at the earlier of the forecast horizon or `days_unchanged`.
+1. Enter a three-letter **Currency code**, **Observed days** equal to the exact duration between the collector's `--start` and exclusive `--end` timestamps, and the **Forecast days** to model. Do not leave the default value unless it matches that observation window. The forecast for each blob stops at the earlier of the forecast horizon or `days_unchanged`.
 2. Set **Read activity multiplier** to `1` for the observed rate, or another value to explore a different read volume. It scales both read operations and bytes retrieved.
 3. Leave **Compare with** at **Recommended tier** to compare each blob with its lowest modeled-cost tier, including staying where it is. To compare a particular destination instead, select **Hot**, **Cool**, or **Cold**.
 4. Enter the customer's applicable rates for each tier: capacity per GiB-month, reads and writes per 10,000 operations, retrieval per GiB, and minimum billable bytes per blob. Use rates for the account's region, redundancy, endpoints, currency, and billing agreement. Enter zero only for meters with no charge or no minimum. The sample rates are fictional; loading a real CSV after the example clears them.

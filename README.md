@@ -16,14 +16,15 @@ Complete these checks before deploying:
 
 The button uses a subscription-scoped ARM template. In the Azure portal, select the deployment subscription and deployment location, then provide the template parameters.
 
-The template creates the named resource group at the selected `location`. If you reuse an existing resource group, it must be in that location. The template doesn't manage resource-group tags.
+The template creates or updates the named resource group at the selected `location`. If you reuse an existing resource group, it must be in that location. ARM redeployments apply the resource group's desired state; the default empty `resourceGroupTags` value can clear existing tags. Before reusing a group, pass its complete required tag set with `resourceGroupTags`, or deploy to a new dedicated group.
 
 ## Template parameters
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `location` | `canadacentral` | Region for the new resource group and workspace. |
-| `resourceGroupName` | `rg-storage-discovery` | Name of the resource group to create or use. Existing resource-group tags are not managed by the template. |
+| `resourceGroupName` | `rg-storage-discovery` | Name of the resource group to create or use. Existing groups must be in `location`. |
+| `resourceGroupTags` | `{}` | Complete desired resource-group tags. When reusing a group, supply every tag that must remain; the default can clear existing tags. |
 | `workspaceName` | `storage-discovery-demo` | Workspace name. Must start with a letter and contain 4-64 letters, numbers, or hyphens. |
 | `workspaceSku` | `Free` | `Free` or `Standard`. Standard is paid based on the storage resources and objects analyzed. |
 | `workspaceRoots` | Deployment subscription | Subscription and/or resource-group resource IDs to analyze. Roots can cover multiple subscriptions in the same tenant. |
@@ -77,7 +78,7 @@ Storage Discovery reports cover Blob Storage and ADLS, not Azure Files, queues, 
 
 Storage Discovery helps identify accounts and containers to investigate. The [Blob Tiering Planner](tools/blob-tiering-planner.html) compares **Hot, Cool, and Cold** for individual blobs and totals the estimated cost difference for any selected set. Download the HTML file from GitHub and open it locally in a browser. Use **Load fictional example** to try it without customer data. No Azure credentials are needed; the tool doesn't send data over the network or change blob tiers.
 
-**The handoff is supported by an opt-in local collector:** select a candidate in Storage Discovery, then run [`tools/prepare_blob_tiering_input.py`](tools/prepare_blob_tiering_input.py) to combine a completed Blob Inventory report with `StorageBlobLogs` and produce planner and audit CSVs. The collector uses the customer's Azure CLI sign-in and Python standard library; it does not deploy resources, change diagnostic settings, or modify blobs. It requires an existing inventory rule and suitable logs for the observation window.
+**The handoff is supported by an opt-in local collector:** clone or download this repository, then run [`tools/prepare_blob_tiering_input.py`](tools/prepare_blob_tiering_input.py) to combine a completed Blob Inventory report with `StorageBlobLogs` and produce planner and audit CSVs. The collector uses the customer's Azure CLI sign-in and Python standard library; it does not deploy resources, change diagnostic settings, or modify blobs. It requires an existing inventory rule and suitable logs for the observation window.
 
 For a step-by-step walkthrough with screenshots, Azure portal instructions for obtaining inventory and usage, and CSV preparation guidance, see the [Blob Tiering Planner guide](docs/blob-tiering-planner.md).
 

@@ -6,6 +6,9 @@ param location string = 'canadacentral'
 @description('Resource group to create or use. An existing resource group must be in the selected location.')
 param resourceGroupName string = 'rg-storage-discovery'
 
+@description('Complete desired tag set for the resource group. When reusing a group, include every tag that must remain.')
+param resourceGroupTags object = {}
+
 @description('Storage Discovery workspace name.')
 @minLength(4)
 @maxLength(64)
@@ -52,6 +55,7 @@ param tags object = {}
 resource discoveryResourceGroup 'Microsoft.Resources/resourceGroups@2025-04-01' = {
   name: resourceGroupName
   location: location
+  tags: resourceGroupTags
 }
 
 module workspace './workspace.bicep' = {

@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.46.1.21595",
-      "templateHash": "7888479329008578905"
+      "templateHash": "4782399732564169319"
     }
   },
   "parameters": {
@@ -21,6 +21,13 @@
       "defaultValue": "rg-storage-discovery",
       "metadata": {
         "description": "Resource group to create or use. An existing resource group must be in the selected location."
+      }
+    },
+    "resourceGroupTags": {
+      "type": "object",
+      "defaultValue": {},
+      "metadata": {
+        "description": "Complete desired tag set for the resource group. When reusing a group, include every tag that must remain."
       }
     },
     "workspaceName": {
@@ -100,7 +107,8 @@
       "type": "Microsoft.Resources/resourceGroups",
       "apiVersion": "2025-04-01",
       "name": "[parameters('resourceGroupName')]",
-      "location": "[parameters('location')]"
+      "location": "[parameters('location')]",
+      "tags": "[parameters('resourceGroupTags')]"
     },
     {
       "type": "Microsoft.Resources/deployments",
